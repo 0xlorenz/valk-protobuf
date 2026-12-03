@@ -2,11 +2,16 @@ use valk.fs
 use protobuf
 
 fn print_usage() {
-    println("Usage: valk-protoc <schema.proto> [-o <output.valk>] [--grpc] [--import <module>] [--grpc-import <module>] [--private] [--no-header]")
+    println("Usage: valk-protoc [options] <schema.proto> [<schema2.proto> ...]")
     println("")
     println("Options:")
+    println("  -I, --proto-path <dir> Add directory to import search path (repeatable)")
     println("  -o, --out <file>       Write generated Valk source to <file> (default: stdout)")
+    println("  --bundle               Include imported non-WKT .proto files in output")
     println("  --grpc                 Emit gRPC client/server stubs for service blocks (valk-grpc)")
+    println("  --json                 Emit canonical proto3 JSON to_json/from_json methods")
+    println("  --preserve-unknown     Preserve unknown wire fields across decode/encode")
+    println("  --validate             Validate schemas and cross-file type references before codegen")
     println("  --import <name>        Module name for `use <name>` (default: protobuf)")
     println("  --grpc-import <name>   Module name for gRPC runtime import (default: grpc)")
     println("  --private              Omit `+` public modifiers on generated types")
@@ -15,8 +20,11 @@ fn print_usage() {
 }
 
 fn main(args: Array[String]) i32 {
-    let input_path = ""
+    let input_paths = Array[String]{}
+    let include_paths = Array[String]{}
     let output_path = ""
+    let bundle_imports = false
+    let do_validate = false
     let opts = protobuf.CodegenOptions {}
 
     let i: uint = 1
@@ -25,6 +33,21 @@ fn main(args: Array[String]) i32 {
         if arg == "-h" || arg == "--help" {
             print_usage()
             return 0
+        }
+        if arg == "-I" || arg == "--proto-path" {
+            i += 1
+            if i >= args.length {
+                println("Error: missing directory path after %{arg}")
+                return 1
+            }
+            include_paths.append(args.get(i) !? "")
+            i += 1
+            continue
+        }
+        if arg.starts_with("-I") && arg.bytes > 2 {
+            include_paths.append(arg.range(2, arg.bytes))
+            i += 1
+            continue
         }
         if arg == "-o" || arg == "--out" {
             i += 1
@@ -48,6 +71,26 @@ fn main(args: Array[String]) i32 {
         }
         if arg == "--grpc" {
             opts.emit_grpc = true
+            i += 1
+            continue
+        }
+        if arg == "--json" {
+            opts.emit_json = true
+            i += 1
+            continue
+        }
+        if arg == "--preserve-unknown" {
+            opts.preserve_unknown_fields = true
+            i += 1
+            continue
+        }
+        if arg == "--bundle" {
+            bundle_imports = true
+            i += 1
+            continue
+        }
+        if arg == "--validate" {
+            do_validate = true
             i += 1
             continue
         }
@@ -76,31 +119,56 @@ fn main(args: Array[String]) i32 {
             print_usage()
             return 1
         }
-        if input_path.bytes == 0 {
-            input_path = arg
-        } else {
-            println("Error: unexpected argument '%{arg}'")
-            return 1
-        }
+        input_paths.append(arg)
         i += 1
     }
 
-    if input_path.bytes == 0 {
+    if input_paths.length == 0 {
         print_usage()
         return 1
     }
 
-    let source = fs.read(input_path) ! {
-        println("Error: failed to read '%{input_path}'")
-        return 1
+    let reg = protobuf.SchemaRegistry.new(true)
+    let target_files = Array[protobuf.FileDescriptor]{}
+    each input_paths as path {
+        let file = reg.load_file(path, include_paths) ! {
+            if E.line > 0 {
+                println("Parse error at %{path}:%{E.line}:%{E.column}: %{E.message}")
+            } else {
+                println("Error loading '%{path}': %{E.message}")
+            }
+            return 1
+        }
+        target_files.append(file)
     }
 
-    let file = protobuf.parse_proto(source) ! {
-        println("Parse error at %{input_path}:%{E.line}:%{E.column}: %{E.message}")
-        return 1
+    if do_validate {
+        reg.validate_all() ! {
+            println("Validation error: %{E.message}")
+            return 1
+        }
     }
 
-    let generated = protobuf.generate_valk(file, opts)
+    opts.registry = reg
+
+    let emit_files = target_files
+    if bundle_imports {
+        let bundled = Array[protobuf.FileDescriptor]{}
+        let idx: uint = 0
+        while idx < reg.files.length {
+            let fp = reg.file_paths.get(idx) !? ""
+            let fd = reg.files.get(idx) !? protobuf.FileDescriptor {}
+            if !protobuf.is_well_known_proto(fp) || input_paths.contains(fp) {
+                bundled.append(fd)
+            }
+            idx += 1
+        }
+        emit_files = bundled
+    }
+
+    let generated = emit_files.length == 1
+        ? protobuf.generate_valk(emit_files.get(0) !? protobuf.FileDescriptor {}, opts)
+        : protobuf.generate_valk_bundle(emit_files, reg, opts)
 
     if output_path.bytes > 0 {
         fs.write(output_path, generated) ! {

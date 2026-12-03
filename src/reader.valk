@@ -1,3 +1,7 @@
+class ElementCounter {
+    count: uint (0)
+}
+
 /// Bounds- and depth-checked Protocol Buffers wire-format reader.
 + class Reader {
     /// Source byte view.
@@ -8,25 +12,66 @@
     + depth: uint (0)
     /// Maximum allowed submessage nesting depth.
     + max_depth: uint (MAX_DEPTH)
+    /// Maximum allowed decoded elements across repeated/dynamic fields (`0` disables).
+    + max_elements: uint (DEFAULT_MAX_ELEMENTS)
+    /// Maximum allowed byte length for a single length-delimited payload or frame (`0` disables).
+    + max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES)
+    /// When true, `read_string()` and `read_string_view()` enforce strict UTF-8 validation.
+    + validate_utf8: bool (false)
+    counter: ?ElementCounter (null)
 
     /// Creates a new zero-copy reader over heap-backed `data`.
-    + static fn new(data: &[u8], max_depth: uint (MAX_DEPTH)) Reader {
+    + static fn new(
+        data: &[u8],
+        max_depth: uint (MAX_DEPTH),
+        max_elements: uint (DEFAULT_MAX_ELEMENTS),
+        max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES),
+        validate_utf8: bool (false)
+    ) Reader {
         return Reader {
             source: data
             pos: 0
             depth: 0
             max_depth: max_depth
+            max_elements: max_elements
+            max_message_bytes: max_message_bytes
+            validate_utf8: validate_utf8
+            counter: ElementCounter {}
         }
     }
 
     /// Creates a new reader from any byte slice (including stack-local slices).
-    + static fn from_bytes(data: local &[u8], max_depth: uint (MAX_DEPTH)) Reader {
+    + static fn from_bytes(
+        data: local &[u8],
+        max_depth: uint (MAX_DEPTH),
+        max_elements: uint (DEFAULT_MAX_ELEMENTS),
+        max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES),
+        validate_utf8: bool (false)
+    ) Reader {
         let owned = data.to_string()
         return Reader {
             source: owned
             pos: 0
             depth: 0
             max_depth: max_depth
+            max_elements: max_elements
+            max_message_bytes: max_message_bytes
+            validate_utf8: validate_utf8
+            counter: ElementCounter {}
+        }
+    }
+
+    /// Rebinds this reader to a new heap-backed slice `data` and resets offset, depth, and
+    /// element count while preserving configured limits and `validate_utf8`.
+    + fn reset(data: &[u8]) {
+        this.source = data
+        this.pos = 0
+        this.depth = 0
+        let c = this.counter
+        if isset(c) {
+            c.count = 0
+        } else {
+            this.counter = ElementCounter {}
         }
     }
 
@@ -38,6 +83,33 @@
     /// Returns the number of unread bytes remaining.
     + get remaining: uint {
         return this.pos >= this.source.length ? 0 : this.source.length - this.pos
+    }
+
+    /// Verifies that the decoded wire type `actual` matches `expected`, throwing
+    /// `.wire_type_mismatch` otherwise.
+    + fn expect_wire_type(actual: WireType, expected: WireType) !Error {
+        if actual != expected {
+            throw .wire_type_mismatch("Wire type mismatch", this.pos)
+        }
+    }
+
+    /// Accounts for one decoded element against `max_elements`, throwing `.length_overflow`
+    /// when the configured DoS limit is exceeded.
+    + fn count_element() !Error {
+        if this.max_elements == 0 : return
+        let c = this.counter
+        if !isset(c) {
+            let fresh = ElementCounter { count: 1 }
+            this.counter = fresh
+            if 1 > this.max_elements {
+                throw .length_overflow("Decoded element count exceeded limit of %{this.max_elements}", this.pos)
+            }
+            return
+        }
+        c.count += 1
+        if c.count > this.max_elements {
+            throw .length_overflow("Decoded element count exceeded limit of %{this.max_elements}", this.pos)
+        }
     }
 
     /// Reads the next `(field_number, wire_type)` tag, or returns `null` at EOF.
@@ -151,11 +223,11 @@
             throw .truncated("Unexpected end of input while reading fixed32", this.pos)
         }
         let p = this.pos
-        let b0 = (this.source.get(p) ! throw .truncated("Unexpected EOF", p)).to(u32)
-        let b1 = (this.source.get(p + 1) ! throw .truncated("Unexpected EOF", p)).to(u32)
-        let b2 = (this.source.get(p + 2) ! throw .truncated("Unexpected EOF", p)).to(u32)
-        let b3 = (this.source.get(p + 3) ! throw .truncated("Unexpected EOF", p)).to(u32)
-        this.pos += 4
+        let b0 = this.source[p].to(u32)
+        let b1 = this.source[p + 1].to(u32)
+        let b2 = this.source[p + 2].to(u32)
+        let b3 = this.source[p + 3].to(u32)
+        this.pos = p + 4
         return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
     }
 
@@ -170,8 +242,16 @@
         if this.remaining < 8 {
             throw .truncated("Unexpected end of input while reading fixed64", this.pos)
         }
-        let lo = (this.read_fixed32() !>).to(u64)
-        let hi = (this.read_fixed32() !>).to(u64)
+        let p = this.pos
+        let lo: u64 = this.source[p].to(u64)
+            | (this.source[p + 1].to(u64) << 8)
+            | (this.source[p + 2].to(u64) << 16)
+            | (this.source[p + 3].to(u64) << 24)
+        let hi: u64 = this.source[p + 4].to(u64)
+            | (this.source[p + 5].to(u64) << 8)
+            | (this.source[p + 6].to(u64) << 16)
+            | (this.source[p + 7].to(u64) << 24)
+        this.pos = p + 8
         return lo | (hi << 32)
     }
 
@@ -193,22 +273,92 @@
         return f64_from_bits(bits)
     }
 
-    /// Reads a length-delimited byte slice as a `String`.
-    + fn read_bytes() String !Error {
+    /// Reads a length-delimited byte payload as a zero-copy view into `source`.
+    + fn read_bytes_view() &[u8] !Error {
         let start = this.pos
         let len_u64 = this.read_varint() !>
+        if this.max_message_bytes > 0 && len_u64 > this.max_message_bytes.to(u64) {
+            throw .length_overflow("Length-delimited field length %{len_u64} exceeds limit of %{this.max_message_bytes} bytes", start)
+        }
         if len_u64 > this.remaining.to(u64) {
             throw .length_overflow("Length-delimited field length %{len_u64} exceeds remaining %{this.remaining} bytes", start)
         }
         let len = len_u64.to(uint)
         let view = this.source.view(this.pos, len)
         this.pos += len
+        return view
+    }
+
+    /// Reads a length-delimited byte slice as a `String`.
+    + fn read_bytes() String !Error {
+        let view = this.read_bytes_view() !>
         return view.to_string()
     }
 
+    /// Reads a length-delimited `string` field as a zero-copy byte view.
+    ///
+    /// Validates UTF-8 when `this.validate_utf8` is enabled.
+    + fn read_string_view() &[u8] !Error {
+        let start = this.pos
+        let view = this.read_bytes_view() !>
+        if this.validate_utf8 && !is_valid_utf8(view) {
+            throw .invalid_value("Invalid UTF-8 sequence in string field", start)
+        }
+        return view
+    }
+
     /// Reads a length-delimited UTF-8 `string` field.
+    ///
+    /// Validates UTF-8 when `this.validate_utf8` is enabled; use `read_utf8_string()` to always
+    /// enforce UTF-8 validation.
     + fn read_string() String !Error {
-        return this.read_bytes() !>
+        let view = this.read_string_view() !>
+        return view.to_string()
+    }
+
+    /// Reads a length-delimited `string` field as a zero-copy view, always validating UTF-8.
+    + fn read_utf8_string_view() &[u8] !Error {
+        let start = this.pos
+        let view = this.read_bytes_view() !>
+        if !is_valid_utf8(view) {
+            throw .invalid_value("Invalid UTF-8 sequence in string field", start)
+        }
+        return view
+    }
+
+    /// Reads a length-delimited `string` field, always validating UTF-8.
+    + fn read_utf8_string() String !Error {
+        let view = this.read_utf8_string_view() !>
+        return view.to_string()
+    }
+
+    /// Reads the raw wire payload bytes for a field of wire type `wt` without copying.
+    + fn read_raw_field(wt: WireType) &[u8] !Error {
+        let start = this.pos
+        this.skip_field(wt) !>
+        return this.source.view(start, this.pos - start)
+    }
+
+    /// Reads a varint-length-prefixed message frame as a zero-copy byte view, or returns `null` at EOF.
+    + fn read_delimited_bytes() ?&[u8] !Error {
+        if this.is_eof : return null
+        return this.read_bytes_view() !>
+    }
+
+    /// Reads a varint-length-prefixed message frame as a bounded `Reader`, or returns `null` at EOF.
+    + fn read_delimited_reader() ?Reader !Error {
+        if this.is_eof : return null
+        let view = this.read_bytes_view() !>
+        return Reader {
+            source: view
+            pos: 0
+            depth: this.depth
+            max_depth: this.max_depth
+            max_elements: this.max_elements
+            max_message_bytes: this.max_message_bytes
+            validate_utf8: this.validate_utf8
+            counter: this.shared_counter()
+        }
     }
 
     /// Reads a length-delimited submessage and returns a bounded sub-`Reader` with incremented depth.
@@ -220,6 +370,9 @@
         }
         let start = this.pos
         let len_u64 = this.read_varint() !>
+        if this.max_message_bytes > 0 && len_u64 > this.max_message_bytes.to(u64) {
+            throw .length_overflow("Submessage length %{len_u64} exceeds limit of %{this.max_message_bytes} bytes", start)
+        }
         if len_u64 > this.remaining.to(u64) {
             throw .length_overflow("Submessage length %{len_u64} exceeds remaining %{this.remaining} bytes", start)
         }
@@ -231,6 +384,10 @@
             pos: 0
             depth: this.depth + 1
             max_depth: this.max_depth
+            max_elements: this.max_elements
+            max_message_bytes: this.max_message_bytes
+            validate_utf8: this.validate_utf8
+            counter: this.shared_counter()
         }
     }
 
@@ -275,7 +432,10 @@
     /// Appends a packed repeated `int32` field into `out`.
     + fn read_packed_int32_into(out: Array[i32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_int32() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_int32() !>)
+        }
     }
 
     /// Reads a packed repeated `int64` field.
@@ -288,7 +448,10 @@
     /// Appends a packed repeated `int64` field into `out`.
     + fn read_packed_int64_into(out: Array[i64]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_int64() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_int64() !>)
+        }
     }
 
     /// Reads a packed repeated `uint32` field.
@@ -301,7 +464,10 @@
     /// Appends a packed repeated `uint32` field into `out`.
     + fn read_packed_uint32_into(out: Array[u32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_uint32() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_uint32() !>)
+        }
     }
 
     /// Reads a packed repeated `uint64` field.
@@ -314,7 +480,10 @@
     /// Appends a packed repeated `uint64` field into `out`.
     + fn read_packed_uint64_into(out: Array[u64]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_uint64() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_uint64() !>)
+        }
     }
 
     /// Reads a packed repeated `sint32` field.
@@ -327,7 +496,10 @@
     /// Appends a packed repeated `sint32` field into `out`.
     + fn read_packed_sint32_into(out: Array[i32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_sint32() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_sint32() !>)
+        }
     }
 
     /// Reads a packed repeated `sint64` field.
@@ -340,7 +512,10 @@
     /// Appends a packed repeated `sint64` field into `out`.
     + fn read_packed_sint64_into(out: Array[i64]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_sint64() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_sint64() !>)
+        }
     }
 
     /// Reads a packed repeated `bool` field.
@@ -353,7 +528,10 @@
     /// Appends a packed repeated `bool` field into `out`.
     + fn read_packed_bool_into(out: Array[bool]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_bool() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_bool() !>)
+        }
     }
 
     /// Reads a packed repeated `enum` field.
@@ -366,7 +544,10 @@
     /// Appends a packed repeated `enum` field into `out`.
     + fn read_packed_enum_into(out: Array[i32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_enum() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_enum() !>)
+        }
     }
 
     /// Reads a packed repeated `fixed32` field.
@@ -379,7 +560,10 @@
     /// Appends a packed repeated `fixed32` field into `out`.
     + fn read_packed_fixed32_into(out: Array[u32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_fixed32() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_fixed32() !>)
+        }
     }
 
     /// Reads a packed repeated `sfixed32` field.
@@ -392,7 +576,10 @@
     /// Appends a packed repeated `sfixed32` field into `out`.
     + fn read_packed_sfixed32_into(out: Array[i32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_sfixed32() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_sfixed32() !>)
+        }
     }
 
     /// Reads a packed repeated `fixed64` field.
@@ -405,7 +592,10 @@
     /// Appends a packed repeated `fixed64` field into `out`.
     + fn read_packed_fixed64_into(out: Array[u64]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_fixed64() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_fixed64() !>)
+        }
     }
 
     /// Reads a packed repeated `sfixed64` field.
@@ -418,7 +608,10 @@
     /// Appends a packed repeated `sfixed64` field into `out`.
     + fn read_packed_sfixed64_into(out: Array[i64]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_sfixed64() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_sfixed64() !>)
+        }
     }
 
     /// Reads a packed repeated `float` field.
@@ -431,7 +624,10 @@
     /// Appends a packed repeated `float` field into `out`.
     + fn read_packed_float_into(out: Array[f32]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_float() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_float() !>)
+        }
     }
 
     /// Reads a packed repeated `double` field.
@@ -444,12 +640,26 @@
     /// Appends a packed repeated `double` field into `out`.
     + fn read_packed_double_into(out: Array[f64]) !Error {
         let sub = this.read_packed_slice() !>
-        while !sub.is_eof : out.append(sub.read_double() !>)
+        while !sub.is_eof {
+            sub.count_element() !>
+            out.append(sub.read_double() !>)
+        }
+    }
+
+    fn shared_counter() ElementCounter {
+        let c = this.counter
+        if isset(c) : return c
+        let fresh = ElementCounter {}
+        this.counter = fresh
+        return fresh
     }
 
     fn read_packed_slice() Reader !Error {
         let start = this.pos
         let len_u64 = this.read_varint() !>
+        if this.max_message_bytes > 0 && len_u64 > this.max_message_bytes.to(u64) {
+            throw .length_overflow("Packed field length %{len_u64} exceeds limit of %{this.max_message_bytes} bytes", start)
+        }
         if len_u64 > this.remaining.to(u64) {
             throw .length_overflow("Packed field length %{len_u64} exceeds remaining %{this.remaining} bytes", start)
         }
@@ -461,6 +671,10 @@
             pos: 0
             depth: this.depth
             max_depth: this.max_depth
+            max_elements: this.max_elements
+            max_message_bytes: this.max_message_bytes
+            validate_utf8: this.validate_utf8
+            counter: this.shared_counter()
         }
     }
 }

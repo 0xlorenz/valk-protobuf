@@ -10,36 +10,69 @@
     + emit_grpc: bool (false)
     /// Module name imported for the gRPC runtime (`use <grpc_import>`).
     + grpc_import: String ("grpc")
+    /// Optional `SchemaRegistry` used to resolve imported messages, enums, and Well-Known Types.
+    + registry: ?SchemaRegistry (null)
+    /// Preserve unknown wire fields in an `unknown_fields: ByteBuffer` property across decode/encode.
+    + preserve_unknown_fields: bool (false)
+    /// Emit canonical proto3 JSON `to_json` / `from_json` methods on generated classes and enums.
+    + emit_json: bool (false)
 }
 
-/// Generates idiomatic Valk 0.8.10 source code from a parsed `FileDescriptor`.
+/// Generates idiomatic Valk source code from a parsed `FileDescriptor`.
 ///
 /// Emits:
 /// - `+ enum` definitions for top-level and nested protobuf enums, with `<Name>_from_proto(v: i32)` converters.
-/// - `+ class` definitions implementing `protobuf.ProtoMessage` (`encode_proto`, `to_proto_bytes`,
-///   `decode_proto`, `decode_proto_reader`, and `merge_proto_reader`).
+/// - `+ class` definitions implementing `protobuf.ProtoMessage` (`proto_size`, `encode_proto`,
+///   `to_proto_bytes`, `decode_proto`, `decode_proto_slice`, `decode_proto_reader`, and
+///   `merge_proto_reader`), plus `set_<field>` / `clear_<oneof>` exclusivity helpers.
 + fn generate_valk(file: FileDescriptor, options: ?CodegenOptions (null)) String {
     let opts = options ?? CodegenOptions {}
-    let gen = ValkCodegen.new(file, opts)
+    let gen = ValkCodegen.new(Array[FileDescriptor]{ file }, opts)
+    return gen.generate()
+}
+
+/// Generates a single Valk source file from multiple `FileDescriptor`s sharing a `SchemaRegistry`.
++ fn generate_valk_bundle(files: Array[FileDescriptor], registry: ?SchemaRegistry (null), options: ?CodegenOptions (null)) String {
+    let opts = options ?? CodegenOptions {}
+    if isset(registry) && !isset(opts.registry) {
+        opts = CodegenOptions {
+            protobuf_import: opts.protobuf_import
+            public_types: opts.public_types
+            emit_header: opts.emit_header
+            emit_grpc: opts.emit_grpc
+            grpc_import: opts.grpc_import
+            registry: registry
+            preserve_unknown_fields: opts.preserve_unknown_fields
+            emit_json: opts.emit_json
+        }
+    }
+    let gen = ValkCodegen.new(files, opts)
     return gen.generate()
 }
 
 class ValkCodegen {
-    file: FileDescriptor
+    files: Array[FileDescriptor]
+    cur_file: FileDescriptor
     opts: CodegenOptions
     buf: ByteBuffer
+    // Local (per-file) maps, keyed by relative proto path in cur_file
     msg_names: Map[String] (.{})
     enum_names: Map[String] (.{})
+    // Global maps across all emitted files + registry, keyed by canonical full proto name (no leading '.')
+    full_msg_names: Map[String] (.{})
+    full_enum_names: Map[String] (.{})
     enum_defaults: Map[String] (.{})
     enum_descs: Map[EnumDescriptor] (.{})
 
-    static fn new(file: FileDescriptor, opts: CodegenOptions) ValkCodegen {
+    static fn new(files: Array[FileDescriptor], opts: CodegenOptions) ValkCodegen {
+        let first = files.get(0) !? FileDescriptor {}
         let g = ValkCodegen {
-            file: file
+            files: files
+            cur_file: first
             opts: opts
             buf: ByteBuffer.new(2048)
         }
-        g.index_file()
+        g.index_all()
         return g
     }
 
@@ -69,58 +102,141 @@ class ValkCodegen {
         }
     }
 
-    fn index_file() {
-        each this.file.enums as e {
-            this.index_enum(e, "", "")
+    fn index_all() {
+        // First index external registry types (so emitted files override with their exact Valk names)
+        let reg = this.opts.registry
+        if isset(reg) {
+            each reg.files as rf {
+                this.index_file_global(rf, true)
+            }
         }
-        each this.file.messages as m {
-            this.index_message(m, "", "")
+        // Then index all files to be emitted
+        each this.files as f {
+            this.index_file_global(f, false)
         }
     }
 
-    fn index_enum(e: EnumDescriptor, proto_prefix: String, valk_prefix: String) {
+    fn index_file_local(f: FileDescriptor) {
+        this.cur_file = f
+        this.msg_names.clear()
+        this.enum_names.clear()
+        each f.enums as e {
+            this.index_enum_local(e, "", "")
+        }
+        each f.messages as m {
+            this.index_message_local(m, "", "")
+        }
+    }
+
+    fn index_file_global(f: FileDescriptor, is_external: bool) {
+        let pkg = f.package_name
+        each f.enums as e {
+            this.index_enum_global(e, pkg, "", is_external)
+        }
+        each f.messages as m {
+            this.index_message_global(m, pkg, "", is_external)
+        }
+    }
+
+    fn index_enum_local(e: EnumDescriptor, proto_prefix: String, valk_prefix: String) {
         let proto_path = proto_prefix.bytes > 0 ? "%{proto_prefix}.%{e.name}" : e.name
-        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{e.name}" : e.name
+        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{e.name}" : escape_valk_ident(e.name)
         this.enum_names.set(proto_path, valk_name)
-        this.enum_descs.set(valk_name, e)
-        let first_variant = "UNKNOWN"
-        if e.values.length > 0 {
-            let first = e.values.get(0) !? EnumValueDescriptor { name: "UNKNOWN", number: 0 }
-            first_variant = escape_valk_ident(first.name)
-        }
-        this.enum_defaults.set(valk_name, first_variant)
+        this.record_enum_meta(valk_name, e)
     }
 
-    fn index_message(m: MessageDescriptor, proto_prefix: String, valk_prefix: String) {
+    fn index_message_local(m: MessageDescriptor, proto_prefix: String, valk_prefix: String) {
         let proto_path = proto_prefix.bytes > 0 ? "%{proto_prefix}.%{m.name}" : m.name
-        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{m.name}" : m.name
+        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{m.name}" : escape_valk_ident(m.name)
         this.msg_names.set(proto_path, valk_name)
         each m.nested_enums as e {
-            this.index_enum(e, proto_path, valk_name)
+            this.index_enum_local(e, proto_path, valk_name)
         }
         each m.nested_messages as nested {
-            this.index_message(nested, proto_path, valk_name)
+            this.index_message_local(nested, proto_path, valk_name)
         }
+    }
+
+    fn index_enum_global(e: EnumDescriptor, proto_prefix: String, valk_prefix: String, is_external: bool) {
+        let full_path = proto_prefix.bytes > 0 ? "%{proto_prefix}.%{e.name}" : e.name
+        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{e.name}" : escape_valk_ident(e.name)
+        if !is_external || !this.full_enum_names.has(full_path) {
+            this.full_enum_names.set(full_path, valk_name)
+        }
+        this.record_enum_meta(valk_name, e)
+    }
+
+    fn index_message_global(m: MessageDescriptor, proto_prefix: String, valk_prefix: String, is_external: bool) {
+        let full_path = proto_prefix.bytes > 0 ? "%{proto_prefix}.%{m.name}" : m.name
+        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{m.name}" : escape_valk_ident(m.name)
+        if is_external {
+            let wkt = this.builtin_wkt_valk_type(full_path)
+            if isset(wkt) {
+                valk_name = wkt
+            }
+        }
+        if !is_external || !this.full_msg_names.has(full_path) {
+            this.full_msg_names.set(full_path, valk_name)
+        }
+        each m.nested_enums as e {
+            this.index_enum_global(e, full_path, valk_name, is_external)
+        }
+        each m.nested_messages as nested {
+            this.index_message_global(nested, full_path, valk_name, is_external)
+        }
+    }
+
+    fn builtin_wkt_valk_type(full_path: String) ?String {
+        let pb = this.pb()
+        match full_path {
+            "google.protobuf.Timestamp" => return "%{pb}.Timestamp"
+            "google.protobuf.Duration" => return "%{pb}.Duration"
+            "google.protobuf.Empty" => return "%{pb}.Empty"
+            "google.protobuf.Any" => return "%{pb}.Any"
+            "google.protobuf.FieldMask" => return "%{pb}.FieldMask"
+            default => return null
+        }
+    }
+
+    fn record_enum_meta(valk_name: String, e: EnumDescriptor) {
+        this.enum_descs.set(valk_name, e)
+        let def_variant = "UNKNOWN"
+        // Prefer value 0 per proto3 spec; fall back to first declared value
+        let found_zero = false
+        each e.values as v {
+            if v.number == 0 {
+                def_variant = escape_valk_ident(v.name)
+                found_zero = true
+                break
+            }
+        }
+        if !found_zero && e.values.length > 0 {
+            let first = e.values.get(0) !? EnumValueDescriptor { name: "UNKNOWN", number: 0 }
+            def_variant = escape_valk_ident(first.name)
+        }
+        this.enum_defaults.set(valk_name, def_variant)
     }
 
     fn resolve_proto_type(type_name: String, scope: Array[String]) (String, bool) {
         // Returns (valk_type_name, is_enum)
-        let norm = normalize_type_name(type_name, this.file.package_name)
+        let norm = normalize_type_name(type_name, this.cur_file.package_name)
 
-        // Search from innermost enclosing message scope outward
-        let depth = scope.length
-        while depth > 0 {
-            let prefix = join_scope(scope, depth)
-            let candidate = "%{prefix}.%{norm}"
-            if this.msg_names.has(candidate) {
-                let vn = this.msg_names.get(candidate) !? norm
-                return (vn, false)
+        // 1. Search from innermost enclosing message scope outward in current file
+        if !type_name.starts_with(".") {
+            let depth = scope.length
+            while depth > 0 {
+                let prefix = join_scope(scope, depth)
+                let candidate = "%{prefix}.%{norm}"
+                if this.msg_names.has(candidate) {
+                    let vn = this.msg_names.get(candidate) !? norm
+                    return (vn, false)
+                }
+                if this.enum_names.has(candidate) {
+                    let vn = this.enum_names.get(candidate) !? norm
+                    return (vn, true)
+                }
+                depth -= 1
             }
-            if this.enum_names.has(candidate) {
-                let vn = this.enum_names.get(candidate) !? norm
-                return (vn, true)
-            }
-            depth -= 1
         }
 
         if this.msg_names.has(norm) {
@@ -132,7 +248,37 @@ class ValkCodegen {
             return (vn, true)
         }
 
-        // Fallback for external/imported types: convert dotted path to underscore name
+        // 2. Consult SchemaRegistry / global multi-file index
+        let reg = this.opts.registry
+        if isset(reg) {
+            let mfull = reg.resolve_message_full_name(type_name, this.cur_file, scope)
+            if isset(mfull) {
+                let vn = this.full_msg_names.get(mfull) !? mfull.replace(".", "_")
+                return (vn, false)
+            }
+            let efull = reg.resolve_enum_full_name(type_name, this.cur_file, scope)
+            if isset(efull) {
+                let vn = this.full_enum_names.get(efull) !? efull.replace(".", "_")
+                return (vn, true)
+            }
+        }
+
+        // 3. Check global maps directly for bundle cross-file references
+        let stripped = strip_leading_dot(type_name)
+        if this.full_msg_names.has(stripped) {
+            let vn = this.full_msg_names.get(stripped) !? stripped
+            return (vn, false)
+        }
+        if this.full_enum_names.has(stripped) {
+            let vn = this.full_enum_names.get(stripped) !? stripped
+            return (vn, true)
+        }
+
+        // 4. Built-in Well-Known Type runtime fallback
+        let wkt = this.builtin_wkt_valk_type(stripped)
+        if isset(wkt) : return (wkt, false)
+
+        // 5. Fallback for external/imported types: convert dotted path to underscore name
         return (norm.replace(".", "_"), false)
     }
 
@@ -158,6 +304,33 @@ class ValkCodegen {
             "bool" => return "false"
             "string", "bytes" => return "\"\""
             default => return "0"
+        }
+    }
+
+    fn scalar_wire_type_expr(proto_type: String) String {
+        let pb = this.pb()
+        match proto_type {
+            "int32", "int64", "uint32", "uint64", "sint32", "sint64", "bool" => return "%{pb}.WireType.varint"
+            "fixed64", "sfixed64", "double" => return "%{pb}.WireType.fixed64"
+            "fixed32", "sfixed32", "float" => return "%{pb}.WireType.fixed32"
+            default => return "%{pb}.WireType.len"
+        }
+    }
+
+    fn scalar_size_expr(proto_type: String, expr: String) String {
+        let pb = this.pb()
+        match proto_type {
+            "int32" => return "%{pb}.int32_size(%{expr})"
+            "int64" => return "%{pb}.int64_size(%{expr})"
+            "uint32" => return "%{pb}.uint32_size(%{expr})"
+            "uint64" => return "%{pb}.uint64_size(%{expr})"
+            "sint32" => return "%{pb}.sint32_size(%{expr})"
+            "sint64" => return "%{pb}.sint64_size(%{expr})"
+            "bool" => return "1"
+            "fixed32", "sfixed32", "float" => return "4"
+            "fixed64", "sfixed64", "double" => return "8"
+            "string", "bytes" => return "%{pb}.len_delimited_size(%{expr}.bytes)"
+            default => return "%{pb}.int32_size(%{expr})"
         }
     }
 
@@ -252,30 +425,46 @@ class ValkCodegen {
     }
 
     fn generate() String {
+        let has_pb = false
+        let has_grpc = false
+        let has_any_types = false
+        each this.files as f {
+            if f.messages.length > 0 : has_pb = true
+            if f.enums.length > 0 || f.messages.length > 0 : has_any_types = true
+            if this.opts.emit_grpc && f.services.length > 0 : has_grpc = true
+        }
+        if this.opts.emit_json && has_any_types : has_pb = true
+
         if this.opts.emit_header {
             this.line("// Code generated by valk-protobuf. DO NOT EDIT.")
-            if this.file.package_name.bytes > 0 {
-                this.line("// Source package: %{this.file.package_name}")
+            if this.files.length == 1 {
+                let f0 = this.files.get(0) !? FileDescriptor {}
+                if f0.package_name.bytes > 0 {
+                    this.line("// Source package: %{f0.package_name}")
+                }
             }
             this.line()
         }
 
-        let has_pb = this.file.messages.length > 0
-        let has_grpc = this.opts.emit_grpc && this.file.services.length > 0
+        let has_json = this.opts.emit_json && has_any_types
+        if has_json : this.line("use valk.json")
         if has_pb : this.line("use %{this.pb()}")
         if has_grpc : this.line("use %{this.opts.grpc_import}")
-        if has_pb || has_grpc : this.line()
+        if has_pb || has_grpc || has_json : this.line()
 
-        let scope = Array[String]{}
-        each this.file.enums as e {
-            this.emit_enum(e, "")
-        }
-        each this.file.messages as m {
-            this.emit_message_tree(m, scope, "")
-        }
-        if has_grpc {
-            each this.file.services as svc {
-                this.emit_service(svc)
+        each this.files as f {
+            this.index_file_local(f)
+            let scope = Array[String]{}
+            each f.enums as e {
+                this.emit_enum(e, "")
+            }
+            each f.messages as m {
+                this.emit_message_tree(m, scope, "")
+            }
+            if this.opts.emit_grpc {
+                each f.services as svc {
+                    this.emit_service(svc)
+                }
             }
         }
 
@@ -283,8 +472,9 @@ class ValkCodegen {
     }
 
     fn emit_enum(e: EnumDescriptor, valk_prefix: String) {
-        let name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{e.name}" : e.name
+        let name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{e.name}" : escape_valk_ident(e.name)
         let pub_p = this.pub_prefix()
+        let pb = this.pb()
 
         this.emit_doc(e.doc, "")
         this.line("%{pub_p}enum %{name}: i32 {")
@@ -316,10 +506,44 @@ class ValkCodegen {
         this.line("    }")
         this.line("}")
         this.line()
+
+        if this.opts.emit_json {
+            this.line("/// Converts `%{name}` to its canonical proto3 JSON name.")
+            this.line("%{pub_p}fn %{name}_to_json_name(v: %{name}) String {")
+            this.line("    match v.to(i32) {")
+            let seen_j = Array[i32]{}
+            each emitted_vals as v {
+                if seen_j.contains(v.number) : continue
+                seen_j.append(v.number)
+                this.line("        %{v.number} => { return \"%{v.name}\" }")
+            }
+            this.line("        default => { return \"%{def_var}\" }")
+            this.line("    }")
+            this.line("}")
+            this.line()
+
+            this.line("/// Parses a proto3 JSON enum value (name or integer) into `%{name}`.")
+            this.line("%{pub_p}fn %{name}_from_json(val: json.Value) %{name} !%{pb}.Error {")
+            this.line("    match val {")
+            this.line("        String as s => {")
+            this.line("            match s {")
+            each emitted_vals as v {
+                let vname = escape_valk_ident(v.name)
+                this.line("                \"%{v.name}\" => { return %{name}.%{vname} }")
+            }
+            this.line("                default => throw .invalid_value(\"Unknown enum value '\" + s + \"' for %{name}\", 0)")
+            this.line("            }")
+            this.line("        }")
+            this.line("        int as n => return %{name}_from_proto(n.to(i32))")
+            this.line("        default => throw .invalid_value(\"Expected enum name or integer for %{name}\", 0)")
+            this.line("    }")
+            this.line("}")
+            this.line()
+        }
     }
 
     fn emit_message_tree(m: MessageDescriptor, parent_scope: Array[String], valk_prefix: String) {
-        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{m.name}" : m.name
+        let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{m.name}" : escape_valk_ident(m.name)
         let scope = Array[String]{}
         each parent_scope as s : scope.append(s)
         scope.append(m.name)
@@ -350,6 +574,8 @@ class ValkCodegen {
                 let vtype = this.map_value_valk_type(f.map_value_type, scope)
                 if f.map_key_type == "string" {
                     this.line("    %{pub_p}%{fname}: Map[%{vtype}] (.{})")
+                } else if f.map_key_type == "bool" {
+                    this.line("    %{pub_p}%{fname}: FlatMap[bool, %{vtype}] (.{})")
                 } else {
                     let ktype = this.scalar_valk_type(f.map_key_type)
                     this.line("    %{pub_p}%{fname}: HashMap[%{ktype}, %{vtype}] (.{})")
@@ -375,16 +601,62 @@ class ValkCodegen {
             }
         }
 
-        if m.fields.length > 0 : this.line()
+        if this.opts.preserve_unknown_fields {
+            this.line("    /// Raw wire bytes of preserved unknown fields.")
+            this.line("    %{pub_p}unknown_fields: ByteBuffer (.new(0))")
+        }
+
+        if m.fields.length > 0 || this.opts.preserve_unknown_fields : this.line()
+
+        // Oneof exclusivity helpers: clear_<oneof>() and set_<field>(v)
+        each m.oneofs as oneof {
+            let oname = escape_valk_ident("clear_%{oneof.name}")
+            this.line("    /// Clears all branches of the `%{oneof.name}` oneof.")
+            this.line("    %{pub_p}fn %{oname}() {")
+            each oneof.fields as of {
+                let fname = escape_valk_ident(of.name)
+                this.line("        this.%{fname} = null")
+            }
+            this.line("    }")
+            this.line()
+            each oneof.fields as of {
+                let fname = escape_valk_ident(of.name)
+                let sname = escape_valk_ident("set_%{of.name}")
+                let base_type = this.elem_valk_type(of.type_name, scope)
+                this.line("    /// Sets `%{of.name}` and clears all sibling branches of `%{oneof.name}`.")
+                this.line("    %{pub_p}fn %{sname}(v: %{base_type}) {")
+                this.line("        this.%{oname}()")
+                this.line("        this.%{fname} = v")
+                this.line("    }")
+                this.line()
+            }
+        }
+
+        // proto_size
+        this.line("    /// Returns the exact encoded Protocol Buffers wire size in bytes.")
+        this.line("    %{pub_p}fn proto_size() uint {")
+        this.line("        let size: uint = 0")
+        each m.fields as f {
+            this.emit_size_field(f, scope)
+        }
+        if this.opts.preserve_unknown_fields {
+            this.line("        size += this.unknown_fields.length")
+        }
+        this.line("        return size")
+        this.line("    }")
+        this.line()
 
         // encode_proto
         this.line("    /// Encodes this message's fields into `w`.")
         this.line("    %{pub_p}fn encode_proto(w: %{pb}.Writer) {")
-        if m.fields.length == 0 {
+        if m.fields.length == 0 && !this.opts.preserve_unknown_fields {
             this.line("        if w.length == 0 : return")
         } else {
             each m.fields as f {
                 this.emit_encode_field(f, scope)
+            }
+            if this.opts.preserve_unknown_fields {
+                this.line("        if this.unknown_fields.length > 0 : w.buffer.write(this.unknown_fields)")
             }
         }
         this.line("    }")
@@ -393,7 +665,9 @@ class ValkCodegen {
         // to_proto_bytes
         this.line("    /// Encodes this message into Protocol Buffers wire bytes.")
         this.line("    %{pub_p}fn to_proto_bytes() String {")
-        this.line("        let w = %{pb}.Writer.new(128)")
+        this.line("        let sz = this.proto_size()")
+        this.line("        if sz == 0 : return \"\"")
+        this.line("        let w = %{pb}.Writer.new(sz)")
         this.line("        this.encode_proto(w)")
         this.line("        return w.into_bytes()")
         this.line("    }")
@@ -403,17 +677,30 @@ class ValkCodegen {
         this.line("    /// Merges protobuf wire fields from `r` into this message.")
         this.line("    %{pub_p}fn merge_proto_reader(r: %{pb}.Reader) !%{pb}.Error {")
         this.line("        while true {")
+        if this.opts.preserve_unknown_fields {
+            this.line("            let tag_start = r.pos")
+        }
         this.line("            let tag = (r.next_tag() !>) ?! break")
         if m.fields.length == 0 {
             this.line("            let _, wt = tag")
             this.line("            r.skip_field(wt) !>")
+            if this.opts.preserve_unknown_fields {
+                this.line("            this.unknown_fields.write(r.source.view(tag_start, r.pos - tag_start))")
+            }
         } else {
             this.line("            let field_num, wt = tag")
             this.line("            match field_num {")
             each m.fields as f {
                 this.emit_decode_field(m, f, scope)
             }
-            this.line("                default => r.skip_field(wt) !>")
+            if this.opts.preserve_unknown_fields {
+                this.line("                default => {")
+                this.line("                    r.skip_field(wt) !>")
+                this.line("                    this.unknown_fields.write(r.source.view(tag_start, r.pos - tag_start))")
+                this.line("                }")
+            } else {
+                this.line("                default => r.skip_field(wt) !>")
+            }
             this.line("            }")
         }
         this.line("        }")
@@ -444,6 +731,11 @@ class ValkCodegen {
         this.line("        return SELF.decode_proto_reader(r) !>")
         this.line("    }")
 
+        if this.opts.emit_json {
+            this.line()
+            this.emit_json_methods(m, valk_name, scope)
+        }
+
         this.line("}")
         this.line()
     }
@@ -460,8 +752,121 @@ class ValkCodegen {
         return resolved
     }
 
-    fn emit_encode_field(f: FieldDescriptor, scope: Array[String]) {
+    fn emit_size_field(f: FieldDescriptor, scope: Array[String]) {
         let pb = this.pb()
+        let fname = escape_valk_ident(f.name)
+        let num = f.number
+        let ts = tag_size(num)
+
+        if f.is_map {
+            let k_cond = this.non_zero_condition(f.map_key_type, "k")
+            let k_sz = this.scalar_size_expr(f.map_key_type, "k")
+            this.line("        each this.%{fname} as v, k {")
+            this.line("            let esz: uint = 0")
+            this.line("            if %{k_cond} : esz += 1 + %{k_sz}")
+            if is_scalar_type(f.map_value_type) {
+                let v_cond = this.non_zero_condition(f.map_value_type, "v")
+                let v_sz = this.scalar_size_expr(f.map_value_type, "v")
+                this.line("            if %{v_cond} : esz += 1 + %{v_sz}")
+            } else {
+                let _, is_enum = this.resolve_proto_type(f.map_value_type, scope)
+                if is_enum {
+                    this.line("            if v.to(i32) != 0 : esz += 1 + %{pb}.enum_size(v.to(i32))")
+                } else {
+                    this.line("            let msz = v.proto_size()")
+                    this.line("            esz += 1 + %{pb}.len_delimited_size(msz)")
+                }
+            }
+            this.line("            size += %{ts} + %{pb}.len_delimited_size(esz)")
+            this.line("        }")
+            return
+        }
+
+        if f.is_repeated {
+            if is_packable_scalar(f.type_name) {
+                let opt = f.get_option("packed")
+                if isset(opt) && opt == "false" {
+                    let esz = this.scalar_size_expr(f.type_name, "item")
+                    this.line("        each this.%{fname} as item : size += %{ts} + %{esz}")
+                } else {
+                    this.line("        if this.%{fname}.length > 0 {")
+                    match f.type_name {
+                        "fixed32", "sfixed32", "float" => {
+                            this.line("            let plen = this.%{fname}.length * 4")
+                        }
+                        "fixed64", "sfixed64", "double" => {
+                            this.line("            let plen = this.%{fname}.length * 8")
+                        }
+                        "bool" => {
+                            this.line("            let plen = this.%{fname}.length")
+                        }
+                        default => {
+                            let esz = this.scalar_size_expr(f.type_name, "item")
+                            this.line("            let plen: uint = 0")
+                            this.line("            each this.%{fname} as item : plen += %{esz}")
+                        }
+                    }
+                    this.line("            size += %{ts} + %{pb}.len_delimited_size(plen)")
+                    this.line("        }")
+                }
+            } else if is_scalar_type(f.type_name) {
+                let esz = this.scalar_size_expr(f.type_name, "item")
+                this.line("        each this.%{fname} as item : size += %{ts} + %{esz}")
+            } else {
+                let _, is_enum = this.resolve_proto_type(f.type_name, scope)
+                if is_enum {
+                    let opt = f.get_option("packed")
+                    if isset(opt) && opt == "false" {
+                        this.line("        each this.%{fname} as item : size += %{ts} + %{pb}.enum_size(item.to(i32))")
+                    } else {
+                        this.line("        if this.%{fname}.length > 0 {")
+                        this.line("            let plen: uint = 0")
+                        this.line("            each this.%{fname} as item : plen += %{pb}.enum_size(item.to(i32))")
+                        this.line("            size += %{ts} + %{pb}.len_delimited_size(plen)")
+                        this.line("        }")
+                    }
+                } else {
+                    this.line("        each this.%{fname} as item : size += %{ts} + %{pb}.len_delimited_size(item.proto_size())")
+                }
+            }
+            return
+        }
+
+        if f.is_optional || f.is_oneof {
+            let vvar = "sz_%{fname}"
+            this.line("        let %{vvar} = this.%{fname}")
+            if is_scalar_type(f.type_name) {
+                let esz = this.scalar_size_expr(f.type_name, vvar)
+                this.line("        if isset(%{vvar}) : size += %{ts} + %{esz}")
+            } else {
+                let _, is_enum = this.resolve_proto_type(f.type_name, scope)
+                if is_enum {
+                    this.line("        if isset(%{vvar}) : size += %{ts} + %{pb}.enum_size(%{vvar}.to(i32))")
+                } else {
+                    this.line("        if isset(%{vvar}) : size += %{ts} + %{pb}.len_delimited_size(%{vvar}.proto_size())")
+                }
+            }
+            return
+        }
+
+        // Singular implicit-presence field
+        if is_scalar_type(f.type_name) {
+            let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
+            let esz = this.scalar_size_expr(f.type_name, "this.%{fname}")
+            this.line("        if %{cond} : size += %{ts} + %{esz}")
+        } else {
+            let _, is_enum = this.resolve_proto_type(f.type_name, scope)
+            if is_enum {
+                this.line("        if this.%{fname}.to(i32) != 0 : size += %{ts} + %{pb}.enum_size(this.%{fname}.to(i32))")
+            } else {
+                let vvar = "sz_%{fname}"
+                this.line("        let %{vvar} = this.%{fname}")
+                this.line("        if isset(%{vvar}) : size += %{ts} + %{pb}.len_delimited_size(%{vvar}.proto_size())")
+            }
+        }
+    }
+
+    fn emit_encode_field(f: FieldDescriptor, scope: Array[String]) {
         let fname = escape_valk_ident(f.name)
         let num = f.number
 
@@ -469,23 +874,23 @@ class ValkCodegen {
             let k_writer = this.scalar_writer_method(f.map_key_type)
             let k_cond = this.non_zero_condition(f.map_key_type, "k")
             this.line("        each this.%{fname} as v, k {")
-            this.line("            let ew = %{pb}.Writer.new(32)")
-            this.line("            if %{k_cond} : ew.%{k_writer}(1, k)")
+            this.line("            let emark = w.begin_len_delimited(%{num})")
+            this.line("            if %{k_cond} : w.%{k_writer}(1, k)")
             if is_scalar_type(f.map_value_type) {
                 let v_writer = this.scalar_writer_method(f.map_value_type)
                 let v_cond = this.non_zero_condition(f.map_value_type, "v")
-                this.line("            if %{v_cond} : ew.%{v_writer}(2, v)")
+                this.line("            if %{v_cond} : w.%{v_writer}(2, v)")
             } else {
                 let _, is_enum = this.resolve_proto_type(f.map_value_type, scope)
                 if is_enum {
-                    this.line("            if v.to(i32) != 0 : ew.write_enum(2, v.to(i32))")
+                    this.line("            if v.to(i32) != 0 : w.write_enum(2, v.to(i32))")
                 } else {
-                    this.line("            let mv = %{pb}.Writer.new(64)")
-                    this.line("            v.encode_proto(mv)")
-                    this.line("            ew.write_message_bytes(2, mv.buffer)")
+                    this.line("            let mv_mark = w.begin_len_delimited(2)")
+                    this.line("            v.encode_proto(w)")
+                    this.line("            w.end_len_delimited(mv_mark)")
                 }
             }
-            this.line("            w.write_message_bytes(%{num}, ew.buffer)")
+            this.line("            w.end_len_delimited(emark)")
             this.line("        }")
             return
         }
@@ -511,16 +916,16 @@ class ValkCodegen {
                         this.line("        each this.%{fname} as item : w.write_enum(%{num}, item.to(i32))")
                     } else {
                         this.line("        if this.%{fname}.length > 0 {")
-                        this.line("            let pw = %{pb}.Writer.new(this.%{fname}.length * 2)")
-                        this.line("            each this.%{fname} as item : pw.write_raw_enum(item.to(i32))")
-                        this.line("            w.write_message_bytes(%{num}, pw.buffer)")
+                        this.line("            let pmark = w.begin_len_delimited(%{num})")
+                        this.line("            each this.%{fname} as item : w.write_raw_enum(item.to(i32))")
+                        this.line("            w.end_len_delimited(pmark)")
                         this.line("        }")
                     }
                 } else {
                     this.line("        each this.%{fname} as item {")
-                    this.line("            let sub_w = %{pb}.Writer.new(64)")
-                    this.line("            item.encode_proto(sub_w)")
-                    this.line("            w.write_message_bytes(%{num}, sub_w.buffer)")
+                    this.line("            let smark = w.begin_len_delimited(%{num})")
+                    this.line("            item.encode_proto(w)")
+                    this.line("            w.end_len_delimited(smark)")
                     this.line("        }")
                 }
             }
@@ -539,9 +944,9 @@ class ValkCodegen {
                     this.line("        if isset(%{vvar}) : w.write_enum(%{num}, %{vvar}.to(i32))")
                 } else {
                     this.line("        if isset(%{vvar}) {")
-                    this.line("            let sub_w = %{pb}.Writer.new(64)")
-                    this.line("            %{vvar}.encode_proto(sub_w)")
-                    this.line("            w.write_message_bytes(%{num}, sub_w.buffer)")
+                    this.line("            let smark = w.begin_len_delimited(%{num})")
+                    this.line("            %{vvar}.encode_proto(w)")
+                    this.line("            w.end_len_delimited(smark)")
                     this.line("        }")
                 }
             }
@@ -561,9 +966,9 @@ class ValkCodegen {
                 let vvar = "sub_%{fname}"
                 this.line("        let %{vvar} = this.%{fname}")
                 this.line("        if isset(%{vvar}) {")
-                this.line("            let sub_w = %{pb}.Writer.new(64)")
-                this.line("            %{vvar}.encode_proto(sub_w)")
-                this.line("            w.write_message_bytes(%{num}, sub_w.buffer)")
+                this.line("            let smark = w.begin_len_delimited(%{num})")
+                this.line("            %{vvar}.encode_proto(w)")
+                this.line("            w.end_len_delimited(smark)")
                 this.line("        }")
             }
         }
@@ -580,19 +985,29 @@ class ValkCodegen {
             let ktype = this.scalar_valk_type(f.map_key_type)
             let kdef = this.scalar_default_expr(f.map_key_type)
             let kread = this.scalar_reader_method(f.map_key_type)
+            let kwt = this.scalar_wire_type_expr(f.map_key_type)
+            this.line("                    r.expect_wire_type(wt, %{pb}.WireType.len) !>")
+            this.line("                    r.count_element() !>")
             this.line("                    let er = r.read_submessage() !>")
             this.line("                    let mk: %{ktype} = %{kdef}")
             if is_scalar_type(f.map_value_type) {
                 let vtype = this.scalar_valk_type(f.map_value_type)
                 let vdef = this.scalar_default_expr(f.map_value_type)
                 let vread = this.scalar_reader_method(f.map_value_type)
+                let vwt = this.scalar_wire_type_expr(f.map_value_type)
                 this.line("                    let mv: %{vtype} = %{vdef}")
                 this.line("                    while true {")
                 this.line("                        let etag = (er.next_tag() !>) ?! break")
                 this.line("                        let enum_f, ewt = etag")
-                this.line("                        if enum_f == 1 : mk = er.%{kread}() !>")
-                this.line("                        else if enum_f == 2 : mv = er.%{vread}() !>")
-                this.line("                        else : er.skip_field(ewt) !>")
+                this.line("                        if enum_f == 1 {")
+                this.line("                            er.expect_wire_type(ewt, %{kwt}) !>")
+                this.line("                            mk = er.%{kread}() !>")
+                this.line("                        } else if enum_f == 2 {")
+                this.line("                            er.expect_wire_type(ewt, %{vwt}) !>")
+                this.line("                            mv = er.%{vread}() !>")
+                this.line("                        } else {")
+                this.line("                            er.skip_field(ewt) !>")
+                this.line("                        }")
                 this.line("                    }")
                 this.line("                    this.%{fname}.set(mk, mv)")
             } else {
@@ -603,9 +1018,15 @@ class ValkCodegen {
                     this.line("                    while true {")
                     this.line("                        let etag = (er.next_tag() !>) ?! break")
                     this.line("                        let enum_f, ewt = etag")
-                    this.line("                        if enum_f == 1 : mk = er.%{kread}() !>")
-                    this.line("                        else if enum_f == 2 : mv = %{vname}_from_proto(er.read_enum() !>)")
-                    this.line("                        else : er.skip_field(ewt) !>")
+                    this.line("                        if enum_f == 1 {")
+                    this.line("                            er.expect_wire_type(ewt, %{kwt}) !>")
+                    this.line("                            mk = er.%{kread}() !>")
+                    this.line("                        } else if enum_f == 2 {")
+                    this.line("                            er.expect_wire_type(ewt, %{pb}.WireType.varint) !>")
+                    this.line("                            mv = %{vname}_from_proto(er.read_enum() !>)")
+                    this.line("                        } else {")
+                    this.line("                            er.skip_field(ewt) !>")
+                    this.line("                        }")
                     this.line("                    }")
                     this.line("                    this.%{fname}.set(mk, mv)")
                 } else {
@@ -614,8 +1035,10 @@ class ValkCodegen {
                     this.line("                        let etag = (er.next_tag() !>) ?! break")
                     this.line("                        let enum_f, ewt = etag")
                     this.line("                        if enum_f == 1 {")
+                    this.line("                            er.expect_wire_type(ewt, %{kwt}) !>")
                     this.line("                            mk = er.%{kread}() !>")
                     this.line("                        } else if enum_f == 2 {")
+                    this.line("                            er.expect_wire_type(ewt, %{pb}.WireType.len) !>")
                     this.line("                            let vr = er.read_submessage() !>")
                     this.line("                            mv.merge_proto_reader(vr) !>")
                     this.line("                        } else {")
@@ -633,13 +1056,18 @@ class ValkCodegen {
             if is_packable_scalar(f.type_name) {
                 let prm = this.scalar_packed_reader_into_method(f.type_name)
                 let rm = this.scalar_reader_method(f.type_name)
+                let ewt = this.scalar_wire_type_expr(f.type_name)
                 this.line("                    if wt == %{pb}.WireType.len {")
                 this.line("                        r.%{prm}(this.%{fname}) !>")
                 this.line("                    } else {")
+                this.line("                        r.expect_wire_type(wt, %{ewt}) !>")
+                this.line("                        r.count_element() !>")
                 this.line("                        this.%{fname}.append(r.%{rm}() !>)")
                 this.line("                    }")
             } else if is_scalar_type(f.type_name) {
                 let rm = this.scalar_reader_method(f.type_name)
+                this.line("                    r.expect_wire_type(wt, %{pb}.WireType.len) !>")
+                this.line("                    r.count_element() !>")
                 this.line("                    this.%{fname}.append(r.%{rm}() !>)")
             } else {
                 let tname, is_enum = this.resolve_proto_type(f.type_name, scope)
@@ -648,9 +1076,13 @@ class ValkCodegen {
                     this.line("                        let packed = r.read_packed_enum() !>")
                     this.line("                        each packed as raw : this.%{fname}.append(%{tname}_from_proto(raw))")
                     this.line("                    } else {")
+                    this.line("                        r.expect_wire_type(wt, %{pb}.WireType.varint) !>")
+                    this.line("                        r.count_element() !>")
                     this.line("                        this.%{fname}.append(%{tname}_from_proto(r.read_enum() !>))")
                     this.line("                    }")
                 } else {
+                    this.line("                    r.expect_wire_type(wt, %{pb}.WireType.len) !>")
+                    this.line("                    r.count_element() !>")
                     this.line("                    let sr = r.read_submessage() !>")
                     this.line("                    this.%{fname}.append(%{tname}.decode_proto_reader(sr) !>)")
                 }
@@ -659,24 +1091,22 @@ class ValkCodegen {
             return
         }
 
-        // Clear sibling fields if this field belongs to a oneof
-        if f.is_oneof {
-            each m.fields as other {
-                if other.oneof_name == f.oneof_name && other.name != f.name {
-                    let oname = escape_valk_ident(other.name)
-                    this.line("                    this.%{oname} = null")
-                }
-            }
-        }
-
+        // Validate wire type BEFORE mutating oneof state
         if is_scalar_type(f.type_name) {
+            let ewt = this.scalar_wire_type_expr(f.type_name)
             let rm = this.scalar_reader_method(f.type_name)
+            this.line("                    r.expect_wire_type(wt, %{ewt}) !>")
+            this.emit_clear_oneof_siblings(m, f)
             this.line("                    this.%{fname} = r.%{rm}() !>")
         } else {
             let tname, is_enum = this.resolve_proto_type(f.type_name, scope)
             if is_enum {
+                this.line("                    r.expect_wire_type(wt, %{pb}.WireType.varint) !>")
+                this.emit_clear_oneof_siblings(m, f)
                 this.line("                    this.%{fname} = %{tname}_from_proto(r.read_enum() !>)")
             } else {
+                this.line("                    r.expect_wire_type(wt, %{pb}.WireType.len) !>")
+                this.emit_clear_oneof_siblings(m, f)
                 this.line("                    let sr = r.read_submessage() !>")
                 this.line("                    let existing = this.%{fname}")
                 this.line("                    if isset(existing) {")
@@ -689,17 +1119,239 @@ class ValkCodegen {
         this.line("                }")
     }
 
+    fn emit_clear_oneof_siblings(m: MessageDescriptor, f: FieldDescriptor) {
+        if !f.is_oneof : return
+        each m.fields as other {
+            if other.oneof_name == f.oneof_name && other.name != f.name {
+                let oname = escape_valk_ident(other.name)
+                this.line("                    this.%{oname} = null")
+            }
+        }
+    }
+
+    // --- Optional canonical proto3 JSON methods on generated messages ---
+
+    fn emit_json_methods(m: MessageDescriptor, valk_name: String, scope: Array[String]) {
+        let pub_p = this.pub_prefix()
+        let pb = this.pb()
+
+        // to_json_value
+        this.line("    /// Converts this `%{valk_name}` into a canonical proto3 `json.Value`.")
+        this.line("    %{pub_p}fn to_json_value(options: ?%{pb}.JsonOptions (null)) json.Value {")
+        this.line("        let opts = options ?? %{pb}.JsonOptions {}")
+        this.line("        let _ = opts")
+        this.line("        let obj = Map[json.Value]{}")
+        each m.fields as f {
+            let fname = escape_valk_ident(f.name)
+            let camel = snake_to_camel(f.name)
+            let key_expr = camel == f.name ? "\"%{f.name}\"" : "(opts.use_proto_names ? \"%{f.name}\" : \"%{camel}\")"
+
+            if f.is_map {
+                this.line("        if this.%{fname}.length > 0 {")
+                this.line("            let mobj = Map[json.Value]{}")
+                this.line("            each this.%{fname} as mv, mk {")
+                let mk_str = this.json_map_key_expr(f.map_key_type, "mk")
+                let mv_json = this.json_value_expr(f.map_value_type, "mv", scope)
+                this.line("                mobj.set(%{mk_str}, %{mv_json})")
+                this.line("            }")
+                this.line("            obj.set(%{key_expr}, mobj)")
+                this.line("        } else if opts.emit_default_values {")
+                this.line("            obj.set(%{key_expr}, Map[json.Value]{})")
+                this.line("        }")
+            } else if f.is_repeated {
+                this.line("        if this.%{fname}.length > 0 {")
+                this.line("            let arr = Array[json.Value]{}")
+                this.line("            each this.%{fname} as item {")
+                let iv = this.json_value_expr(f.type_name, "item", scope)
+                this.line("                arr.append(%{iv})")
+                this.line("            }")
+                this.line("            obj.set(%{key_expr}, arr)")
+                this.line("        } else if opts.emit_default_values {")
+                this.line("            obj.set(%{key_expr}, Array[json.Value]{})")
+                this.line("        }")
+            } else if f.is_optional || f.is_oneof {
+                let vvar = "jv_%{fname}"
+                this.line("        let %{vvar} = this.%{fname}")
+                this.line("        if isset(%{vvar}) {")
+                let jexpr = this.json_value_expr(f.type_name, vvar, scope)
+                this.line("            obj.set(%{key_expr}, %{jexpr})")
+                this.line("        }")
+            } else if is_scalar_type(f.type_name) {
+                let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
+                let jexpr = this.json_value_expr(f.type_name, "this.%{fname}", scope)
+                this.line("        if opts.emit_default_values || %{cond} {")
+                this.line("            obj.set(%{key_expr}, %{jexpr})")
+                this.line("        }")
+            } else {
+                let _, is_enum = this.resolve_proto_type(f.type_name, scope)
+                if is_enum {
+                    let jexpr = this.json_value_expr(f.type_name, "this.%{fname}", scope)
+                    this.line("        if opts.emit_default_values || this.%{fname}.to(i32) != 0 {")
+                    this.line("            obj.set(%{key_expr}, %{jexpr})")
+                    this.line("        }")
+                } else {
+                    let vvar = "jv_%{fname}"
+                    this.line("        let %{vvar} = this.%{fname}")
+                    this.line("        if isset(%{vvar}) {")
+                    this.line("            obj.set(%{key_expr}, %{vvar}.to_json_value(opts))")
+                    this.line("        }")
+                }
+            }
+        }
+        this.line("        return obj")
+        this.line("    }")
+        this.line()
+
+        // to_json
+        this.line("    /// Serializes this `%{valk_name}` into canonical proto3 JSON text.")
+        this.line("    %{pub_p}fn to_json(options: ?%{pb}.JsonOptions (null)) String {")
+        this.line("        let opts = options ?? %{pb}.JsonOptions {}")
+        this.line("        return json.encode(this.to_json_value(opts), opts.pretty)")
+        this.line("    }")
+        this.line()
+
+        // from_json_value
+        this.line("    /// Decodes a `%{valk_name}` from a parsed `json.Value`.")
+        this.line("    %{pub_p}static fn from_json_value(val: json.Value, options: ?%{pb}.JsonOptions (null)) SELF !%{pb}.Error {")
+        this.line("        let opts = options ?? %{pb}.JsonOptions {}")
+        this.line("        let obj = val.object_value() ! throw .invalid_value(\"Expected JSON object for %{valk_name}\", 0)")
+        this.line("        let msg = SELF {}")
+        if m.oneofs.length > 0 {
+            this.line("        let seen_oneofs = Map[String]{}")
+        }
+        this.line("        each obj as jv, k {")
+        this.line("            if jv.is_null : continue")
+        if m.fields.length == 0 {
+            this.line("            if !opts.ignore_unknown_fields : throw .invalid_value(\"Unknown JSON field '\" + k + \"' for %{valk_name}\", 0)")
+        } else {
+            this.line("            match k {")
+            each m.fields as f {
+                let fname = escape_valk_ident(f.name)
+                let camel = snake_to_camel(f.name)
+                let pat = camel == f.name ? "\"%{f.name}\"" : "\"%{f.name}\", \"%{camel}\""
+                this.line("                %{pat} => {")
+                if f.is_oneof {
+                    let oname = escape_valk_ident("clear_%{f.oneof_name}")
+                    this.line("                    let prev_o = seen_oneofs.get(\"%{f.oneof_name}\") !? \"\"")
+                    this.line("                    if prev_o.bytes > 0 && prev_o != \"%{f.name}\" : throw .invalid_value(\"Multiple fields set for oneof '%{f.oneof_name}' in JSON\", 0)")
+                    this.line("                    seen_oneofs.set(\"%{f.oneof_name}\", \"%{f.name}\")")
+                    this.line("                    msg.%{oname}()")
+                }
+                if f.is_map {
+                    this.line("                    let mobj = jv.object_value() ! throw .invalid_value(\"Expected JSON object for map field '%{f.name}'\", 0)")
+                    this.line("                    each mobj as mv_j, mk_s {")
+                    let kp = this.json_parse_map_key_expr(f.map_key_type, "mk_s")
+                    let vp = this.json_parse_expr(f.map_value_type, "mv_j", scope)
+                    this.line("                        msg.%{fname}.set(%{kp}, %{vp})")
+                    this.line("                    }")
+                } else if f.is_repeated {
+                    this.line("                    let arr = jv.array_value() ! throw .invalid_value(\"Expected JSON array for repeated field '%{f.name}'\", 0)")
+                    this.line("                    each arr as elem_j {")
+                    let ep = this.json_parse_expr(f.type_name, "elem_j", scope)
+                    this.line("                        msg.%{fname}.append(%{ep})")
+                    this.line("                    }")
+                } else {
+                    let vp = this.json_parse_expr(f.type_name, "jv", scope)
+                    this.line("                    msg.%{fname} = %{vp}")
+                }
+                this.line("                }")
+            }
+            this.line("                default => {")
+            this.line("                    if !opts.ignore_unknown_fields : throw .invalid_value(\"Unknown JSON field '\" + k + \"' for %{valk_name}\", 0)")
+            this.line("                }")
+            this.line("            }")
+        }
+        this.line("        }")
+        this.line("        return msg")
+        this.line("    }")
+        this.line()
+
+        // from_json
+        this.line("    /// Decodes a `%{valk_name}` from canonical proto3 JSON text.")
+        this.line("    %{pub_p}static fn from_json(text: String, options: ?%{pb}.JsonOptions (null)) SELF !%{pb}.Error {")
+        this.line("        let val = json.decode(text) ! throw .syntax_error(\"Invalid JSON input\", 0, 0, 0)")
+        this.line("        return SELF.from_json_value(val, options) !>")
+        this.line("    }")
+    }
+
+    fn json_map_key_expr(key_type: String, expr: String) String {
+        let pb = this.pb()
+        match key_type {
+            "string" => return expr
+            "bool" => return "(%{expr} ? \"true\" : \"false\")"
+            "int64", "sint64", "sfixed64" => return "%{pb}.json_value_from_i64(%{expr}).string"
+            "uint64", "fixed64" => return "%{pb}.json_value_from_u64(%{expr}).string"
+            default => return "%{pb}.json_value_from_i64(%{expr}.to(i64)).string"
+        }
+    }
+
+    fn json_parse_map_key_expr(key_type: String, expr: String) String {
+        let pb = this.pb()
+        match key_type {
+            "string" => return expr
+            "bool" => return "%{pb}.json_parse_bool_key(%{expr}) !>"
+            "int32", "sint32", "sfixed32" => return "%{pb}.json_parse_i32(%{expr}) !>"
+            "uint32", "fixed32" => return "%{pb}.json_parse_u32(%{expr}) !>"
+            "int64", "sint64", "sfixed64" => return "%{pb}.json_parse_i64(%{expr}) !>"
+            "uint64", "fixed64" => return "%{pb}.json_parse_u64(%{expr}) !>"
+            default => return expr
+        }
+    }
+
+    fn json_value_expr(proto_type: String, expr: String, scope: Array[String]) String {
+        let pb = this.pb()
+        match proto_type {
+            "int32", "sint32", "sfixed32" => return "%{expr}.to(int)"
+            "uint32", "fixed32" => return "%{expr}.to(int)"
+            "int64", "sint64", "sfixed64" => return "%{pb}.json_value_from_i64(%{expr})"
+            "uint64", "fixed64" => return "%{pb}.json_value_from_u64(%{expr})"
+            "float" => return "%{pb}.json_value_from_f32(%{expr})"
+            "double" => return "%{pb}.json_value_from_f64(%{expr})"
+            "bool" => return expr
+            "string" => return expr
+            "bytes" => return "%{pb}.json_encode_bytes(%{expr})"
+            default => {
+                let tname, is_enum = this.resolve_proto_type(proto_type, scope)
+                if is_enum {
+                    return "(opts.enums_as_ints ? %{expr}.to(int) : %{tname}_to_json_name(%{expr}))"
+                }
+                return "%{expr}.to_json_value(opts)"
+            }
+        }
+    }
+
+    fn json_parse_expr(proto_type: String, expr: String, scope: Array[String]) String {
+        let pb = this.pb()
+        match proto_type {
+            "int32", "sint32", "sfixed32" => return "%{pb}.json_parse_i32(%{expr}) !>"
+            "uint32", "fixed32" => return "%{pb}.json_parse_u32(%{expr}) !>"
+            "int64", "sint64", "sfixed64" => return "%{pb}.json_parse_i64(%{expr}) !>"
+            "uint64", "fixed64" => return "%{pb}.json_parse_u64(%{expr}) !>"
+            "float" => return "%{pb}.json_parse_f32(%{expr}) !>"
+            "double" => return "%{pb}.json_parse_f64(%{expr}) !>"
+            "bool" => return "%{pb}.json_parse_bool(%{expr}) !>"
+            "string" => return "%{pb}.json_parse_string(%{expr}) !>"
+            "bytes" => return "%{pb}.json_decode_bytes(%{pb}.json_parse_string(%{expr}) !>) !>"
+            default => {
+                let tname, is_enum = this.resolve_proto_type(proto_type, scope)
+                if is_enum : return "%{tname}_from_json(%{expr}) !>"
+                return "%{tname}.from_json_value(%{expr}, opts) !>"
+            }
+        }
+    }
+
     fn emit_service(svc: ServiceDescriptor) {
         let pub_p = this.pub_prefix()
         let pb = this.opts.protobuf_import
         let g = this.opts.grpc_import
-        let full_svc = this.file.package_name.bytes > 0 ? "%{this.file.package_name}.%{svc.name}" : svc.name
+        let full_svc = this.cur_file.package_name.bytes > 0 ? "%{this.cur_file.package_name}.%{svc.name}" : svc.name
+        let svc_ident = escape_valk_ident(svc.name)
         let empty_scope = Array[String]{}
 
         // Server interface
         this.emit_doc(svc.doc, "")
         this.line("/// Server interface for the `%{full_svc}` gRPC service.")
-        this.line("%{pub_p}interface %{svc.name}Service {")
+        this.line("%{pub_p}interface %{svc_ident}Service {")
         each svc.methods as rpc {
             this.emit_doc(rpc.doc, "    ")
             let in_t, _ = this.resolve_proto_type(rpc.input_type, empty_scope)
@@ -720,7 +1372,7 @@ class ValkCodegen {
 
         // Server registration helper
         this.line("/// Registers all RPC methods of `%{full_svc}` on `server`.")
-        this.line("%{pub_p}fn register_%{svc.name}_service(server: %{g}.GrpcServer, service: %{svc.name}Service) {")
+        this.line("%{pub_p}fn register_%{svc_ident}_service(server: %{g}.GrpcServer, service: %{svc_ident}Service) {")
         if svc.methods.length == 0 {
             this.line("    let _ = server")
             this.line("    let _ = service")
@@ -762,7 +1414,7 @@ class ValkCodegen {
         // Client stub class
         this.emit_doc(svc.doc, "")
         this.line("/// Client stub for the `%{full_svc}` gRPC service.")
-        this.line("%{pub_p}class %{svc.name}Client {")
+        this.line("%{pub_p}class %{svc_ident}Client {")
         this.line("    %{pub_p}client: %{g}.GrpcClient")
         this.line()
         this.line("    %{pub_p}static fn new(client: %{g}.GrpcClient) SELF {")
@@ -837,11 +1489,12 @@ fn join_scope(scope: Array[String], count: uint) String {
 
 fn escape_valk_ident(name: String) String {
     match name {
-        "as", "break", "class", "continue", "default", "each", "else", "enum",
-        "error", "extern", "false", "fn", "get", "global", "if", "in",
-        "interface", "is", "isset", "let", "local", "match", "mode", "mut",
-        "null", "panic", "return", "SELF", "set", "static", "struct", "test",
-        "this", "throw", "true", "use", "value", "while" => return "%{name}_"
+        "alias", "as", "break", "class", "continue", "default", "each", "else",
+        "enum", "error", "extern", "false", "fn", "get", "global", "group",
+        "if", "in", "interface", "is", "isset", "let", "local", "match", "mode",
+        "mut", "null", "panic", "return", "SELF", "set", "shared", "static",
+        "struct", "test", "this", "throw", "true", "union", "use", "value",
+        "void", "while" => return "%{name}_"
         default => return name
     }
 }

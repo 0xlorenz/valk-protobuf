@@ -548,3 +548,252 @@ test "Reader rejects truncated fixed fields and invalid wire types 4, 6, 7" {
     }
     assert(cs)
 }
+
+test "Size helpers, Writer.as_bytes, copy_to, write_to, and large in-place len-delimited framing" {
+    // Verify varint_size matches actual written byte counts across all boundary powers of 2^7
+    let test_vals = Array[u64]{
+        0, 1, 127, 128, 16383, 16384, 2097151, 2097152,
+        0xffffffff, 0x100000000, 0x7fffffffffffffff, 0xffffffffffffffff
+    }
+    let w = protobuf.Writer.new()
+    each test_vals as v {
+        w.reset()
+        w.write_varint(v)
+        assert(protobuf.varint_size(v) == w.length)
+    }
+    assert(protobuf.int32_size(-1) == 10)
+    assert(protobuf.sint32_size(-1) == 1)
+    assert(protobuf.tag_size(1) == 1)
+    assert(protobuf.tag_size(16) == 2)
+
+    // In-place framing for small (<128 bytes), medium (>=128 bytes), and large (>=16384 bytes) payloads
+    w.reset()
+    let m1 = w.begin_len_delimited(1)
+    w.write_string(1, "small")
+    w.end_len_delimited(m1)
+
+    let big_str = ByteBuffer.new(300)
+    each 0 .. 250 : big_str.write_byte('x')
+    let m2 = w.begin_len_delimited(2)
+    w.write_string(1, big_str)
+    w.end_len_delimited(m2)
+
+    let huge_str = ByteBuffer.new(17000)
+    each 0 .. 16500 : huge_str.write_byte('y')
+    let m3 = w.begin_len_delimited(3)
+    w.write_string(1, huge_str)
+    w.end_len_delimited(m3)
+
+    // Zero-copy as_bytes() + Reader.reset()
+    let view = w.as_bytes()
+    assert(view.length == w.length)
+    let r = protobuf.Reader.new(view)
+
+    let t1 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let f1, _ = t1
+    assert(f1 == 1)
+    let sr1 = r.read_submessage() ! { assert(false) return }
+    let _ = sr1.next_tag() ! { assert(false) return }
+    assert((sr1.read_string_view() ! { assert(false) return }).to_string() == "small")
+
+    let t2 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let f2, _ = t2
+    assert(f2 == 2)
+    let sr2 = r.read_submessage() ! { assert(false) return }
+    let _ = sr2.next_tag() ! { assert(false) return }
+    assert((sr2.read_bytes_view() ! { assert(false) return }).length == 250)
+
+    let t3 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let f3, _ = t3
+    assert(f3 == 3)
+    let sr3 = r.read_submessage() ! { assert(false) return }
+    let _ = sr3.next_tag() ! { assert(false) return }
+    assert((sr3.read_bytes_view() ! { assert(false) return }).length == 16500)
+    assert(r.is_eof)
+
+    // Writer.write_to, copy_to, encode_to_buffer, encode_in, encode_into
+    let pair = HandWrittenPair { key: "fast", val: 7 }
+    let dest = ByteBuffer.new(64)
+    protobuf.encode_to_buffer(pair, dest)
+    assert(dest.length > 0)
+
+    let w2 = protobuf.Writer.new()
+    pair.encode_proto(w2)
+    let io_out = ByteBuffer.new(64)
+    let written = w2.write_to(io_out) ! { assert(false) return }
+    assert(written == w2.length && io_out.to_string() == dest.to_string())
+
+    let arr_buf = [u8]{ 0 x 64 }
+    let copied = w2.copy_to(arr_buf) ! { assert(false) return }
+    assert(copied == w2.length)
+
+    // Too small destination buffer throws .length_overflow
+    let tiny = [u8]{ 0 x 2 }
+    let got_overflow = false
+    w2.copy_to(tiny) ! {
+        assert(E is .length_overflow)
+        got_overflow = true
+    }
+    assert(got_overflow)
+
+    let in_len = protobuf.encode_in(pair, arr_buf) ! { assert(false) return }
+    assert(in_len == dest.length)
+
+    let io_out2 = ByteBuffer.new(64)
+    let into_len = protobuf.encode_into(pair, io_out2) ! { assert(false) return }
+    assert(into_len == dest.length)
+}
+
+test "Reader zero-copy views, read_raw_field, reset, and slice packed writers" {
+    let w = protobuf.Writer.new()
+    let ints = [i32]{ 1, -2, 300 }
+    let u64s = [u64]{ 10, 20 }
+    let f32s = [f32]{ 1.5, -2.5 }
+    let bools = [bool]{ true, false }
+    w.write_packed_int32_slice(1, ints)
+    w.write_packed_uint64_slice(2, u64s)
+    w.write_packed_float_slice(3, f32s)
+    w.write_packed_bool_slice(4, bools)
+    w.write_string(5, "zero-copy-view")
+
+    let data = w.into_bytes()
+    let r = protobuf.Reader.new(data)
+
+    let _ = r.next_tag() ! { assert(false) return }
+    let raw_p1 = r.read_raw_field(protobuf.WireType.len) ! { assert(false) return }
+    assert(raw_p1.length > 0)
+
+    // Reset and read all fields properly
+    r.reset(data)
+    let _ = r.next_tag() ! { assert(false) return }
+    let got_ints = r.read_packed_int32() ! { assert(false) return }
+    assert(got_ints.length == 3 && (got_ints.get(1) !? 0) == -2)
+
+    let _ = r.next_tag() ! { assert(false) return }
+    let got_u64s = r.read_packed_uint64() ! { assert(false) return }
+    assert(got_u64s.length == 2 && (got_u64s.get(1) !? 0) == 20)
+
+    let _ = r.next_tag() ! { assert(false) return }
+    let got_f32s = r.read_packed_float() ! { assert(false) return }
+    assert(got_f32s.length == 2 && (got_f32s.get(0) !? 0.0) == 1.5)
+
+    let _ = r.next_tag() ! { assert(false) return }
+    let got_bools = r.read_packed_bool() ! { assert(false) return }
+    assert(got_bools.length == 2 && (got_bools.get(0) !? false) == true)
+
+    let _ = r.next_tag() ! { assert(false) return }
+    let sv = r.read_string_view() ! { assert(false) return }
+    assert(sv.to_string() == "zero-copy-view")
+    assert(r.is_eof)
+}
+
+test "Length-delimited streaming framing (Writer/Reader and io.Writer/io.Reader)" {
+    let p1 = HandWrittenPair { key: "first", val: 1 }
+    let p2 = HandWrittenPair { key: "", val: 0 } // empty message frame
+    let p3 = HandWrittenPair { key: "third", val: 333 }
+
+    let w = protobuf.Writer.new()
+    w.write_delimited(p1)
+    w.write_delimited(p2)
+    w.write_delimited(p3)
+    w.write_delimited_bytes("raw-frame")
+
+    let framed = w.into_bytes()
+    let r = protobuf.Reader.new(framed)
+
+    let fr1 = (r.read_delimited_reader() ! { assert(false) return }) ?! { assert(false) return }
+    let _ = fr1.next_tag() ! { assert(false) return }
+    assert((fr1.read_string() ! { assert(false) return }) == "first")
+
+    let fr2 = (r.read_delimited_bytes() ! { assert(false) return }) ?! { assert(false) return }
+    assert(fr2.length == 0)
+
+    let fr3 = (r.read_delimited_reader() ! { assert(false) return }) ?! { assert(false) return }
+    let _ = fr3.next_tag() ! { assert(false) return }
+    assert((fr3.read_string() ! { assert(false) return }) == "third")
+
+    let fr4 = (r.read_delimited_bytes() ! { assert(false) return }) ?! { assert(false) return }
+    assert(fr4.to_string() == "raw-frame")
+
+    // Clean EOF returns null
+    let eof = r.read_delimited_bytes() ! { assert(false) return }
+    assert(!isset(eof))
+
+    // io.Writer / io.Reader streaming helpers
+    let stream_buf = ByteBuffer.new(64)
+    let _ = protobuf.write_delimited_into(p1, stream_buf) ! { assert(false) return }
+    let _ = protobuf.write_delimited_into(p3, stream_buf) ! { assert(false) return }
+
+    let br = stream_buf.reader()
+    let got1 = (protobuf.read_delimited_from(br) ! { assert(false) return }) ?! { assert(false) return }
+    assert(got1 == p1.to_proto_bytes())
+    let got2 = (protobuf.read_delimited_from(br) ! { assert(false) return }) ?! { assert(false) return }
+    assert(got2 == p3.to_proto_bytes())
+    let got_eof = protobuf.read_delimited_from(br) ! { assert(false) return }
+    assert(!isset(got_eof))
+}
+
+test "UTF-8 validation and DoS limits (max_elements and max_message_bytes)" {
+    // Valid UTF-8
+    assert(protobuf.is_valid_utf8(""))
+    assert(protobuf.is_valid_utf8("Hello, world!"))
+    assert(protobuf.is_valid_utf8("caf\xc3\xa9"))
+    assert(protobuf.is_valid_utf8("\xe2\x82\xac")) // Euro sign
+    assert(protobuf.is_valid_utf8("\xf0\x9f\x98\x80")) // Emoji U+1F600
+
+    // Invalid UTF-8: overlong, surrogate U+D800, >U+10FFFF, stray continuation, truncated
+    assert(!protobuf.is_valid_utf8("\xc0\xaf"))
+    assert(!protobuf.is_valid_utf8("\xe0\x80\xaf"))
+    assert(!protobuf.is_valid_utf8("\xed\xa0\x80"))
+    assert(!protobuf.is_valid_utf8("\xf4\x90\x80\x80"))
+    assert(!protobuf.is_valid_utf8("\x80"))
+    assert(!protobuf.is_valid_utf8("\xe2\x82"))
+
+    let w = protobuf.Writer.new()
+    w.write_string(1, "bad\xffutf8")
+    let bad_wire = w.into_bytes()
+
+    // Strict read_utf8_string rejects invalid UTF-8
+    let r1 = protobuf.Reader.new(bad_wire)
+    let _ = r1.next_tag() ! { assert(false) return }
+    let caught_utf8 = false
+    r1.read_utf8_string() ! {
+        assert(E is .invalid_value)
+        caught_utf8 = true
+    }
+    assert(caught_utf8)
+
+    // validate_utf8 flag makes read_string() reject invalid UTF-8 too
+    let r2 = protobuf.Reader.new(bad_wire, protobuf.MAX_DEPTH, protobuf.DEFAULT_MAX_ELEMENTS, protobuf.DEFAULT_MAX_MESSAGE_BYTES, true)
+    let _ = r2.next_tag() ! { assert(false) return }
+    let caught_flag = false
+    r2.read_string() ! {
+        assert(E is .invalid_value)
+        caught_flag = true
+    }
+    assert(caught_flag)
+
+    // max_elements DoS cap on packed repeated field
+    let wp = protobuf.Writer.new()
+    wp.write_packed_uint32(1, Array[u32]{ 1, 2, 3, 4, 5, 6 })
+    let rp = protobuf.Reader.new(wp.into_bytes(), protobuf.MAX_DEPTH, 4)
+    let _ = rp.next_tag() ! { assert(false) return }
+    let caught_elems = false
+    rp.read_packed_uint32() ! {
+        assert(E is .length_overflow)
+        caught_elems = true
+    }
+    assert(caught_elems)
+
+    // max_message_bytes DoS cap on length-delimited field
+    let wm = protobuf.Writer.new()
+    wm.write_bytes(1, "0123456789abcdef")
+    let rm = protobuf.Reader.new(wm.into_bytes(), protobuf.MAX_DEPTH, protobuf.DEFAULT_MAX_ELEMENTS, 8)
+    let _ = rm.next_tag() ! { assert(false) return }
+    let caught_bytes = false
+    rm.read_bytes() ! {
+        assert(E is .length_overflow)
+        caught_bytes = true
+    }
+    assert(caught_bytes)
+}

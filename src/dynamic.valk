@@ -154,26 +154,63 @@
     + descriptor: MessageDescriptor
     /// Optional enclosing `FileDescriptor` used to resolve sibling message and enum types.
     + file: ?FileDescriptor (null)
+    /// Optional `SchemaRegistry` used to resolve imported cross-file types and Well-Known Types.
+    + registry: ?SchemaRegistry (null)
     /// Populated field values keyed by field name.
     + fields: Map[DynamicValue] (.{})
+    /// When true, unknown wire fields are captured into `unknown_fields` and re-emitted on encode.
+    + preserve_unknown_fields: bool (false)
+    /// Raw wire bytes of preserved unknown fields (populated when `preserve_unknown_fields` is true).
+    + unknown_fields: ByteBuffer (.new(0))
 
     /// Creates an empty dynamic message for `descriptor`.
-    + static fn new(descriptor: MessageDescriptor, file: ?FileDescriptor (null)) DynamicMessage {
+    + static fn new(
+        descriptor: MessageDescriptor,
+        file: ?FileDescriptor (null),
+        registry: ?SchemaRegistry (null),
+        preserve_unknown_fields: bool (false)
+    ) DynamicMessage {
         return DynamicMessage {
             descriptor: descriptor
             file: file
+            registry: registry
+            preserve_unknown_fields: preserve_unknown_fields
         }
     }
 
     /// Decodes protobuf wire bytes into a `DynamicMessage` described by `descriptor`.
-    + static fn decode(descriptor: MessageDescriptor, data: local &[u8], file: ?FileDescriptor (null)) DynamicMessage !Error {
+    + static fn decode(
+        descriptor: MessageDescriptor,
+        data: local &[u8],
+        file: ?FileDescriptor (null),
+        registry: ?SchemaRegistry (null),
+        preserve_unknown_fields: bool (false)
+    ) DynamicMessage !Error {
         let r = Reader.from_bytes(data)
-        return DynamicMessage.decode_reader(descriptor, r, file) !>
+        return DynamicMessage.decode_reader(descriptor, r, file, registry, preserve_unknown_fields) !>
     }
 
-    /// Decodes a `DynamicMessage` from an existing `Reader` (preserving depth limits).
-    + static fn decode_reader(descriptor: MessageDescriptor, r: Reader, file: ?FileDescriptor (null)) DynamicMessage !Error {
-        let msg = DynamicMessage.new(descriptor, file)
+    /// Zero-copy decodes a `DynamicMessage` from a heap-backed byte slice `data`.
+    + static fn decode_slice(
+        descriptor: MessageDescriptor,
+        data: &[u8],
+        file: ?FileDescriptor (null),
+        registry: ?SchemaRegistry (null),
+        preserve_unknown_fields: bool (false)
+    ) DynamicMessage !Error {
+        let r = Reader.new(data)
+        return DynamicMessage.decode_reader(descriptor, r, file, registry, preserve_unknown_fields) !>
+    }
+
+    /// Decodes a `DynamicMessage` from an existing `Reader` (preserving depth and DoS limits).
+    + static fn decode_reader(
+        descriptor: MessageDescriptor,
+        r: Reader,
+        file: ?FileDescriptor (null),
+        registry: ?SchemaRegistry (null),
+        preserve_unknown_fields: bool (false)
+    ) DynamicMessage !Error {
+        let msg = DynamicMessage.new(descriptor, file, registry, preserve_unknown_fields)
         msg.merge_from_reader(r) !>
         return msg
     }
@@ -192,7 +229,7 @@
     + fn set(name: String, value: DynamicValue) {
         let field = this.descriptor.field_by_name(name)
         if isset(field) && field.is_oneof {
-            this.clear_oneof(field.oneof_name)
+            this.clear_oneof(field.oneof_name, field.name)
         }
         this.fields.set(name, value)
     }
@@ -316,6 +353,22 @@
         return this.to_proto_bytes()
     }
 
+    /// Serializes this dynamic message into canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        return dynamic_to_json(this, options)
+    }
+
+    /// Deserializes canonical proto3 JSON text into a `DynamicMessage`.
+    + static fn from_json(
+        descriptor: MessageDescriptor,
+        json_text: String,
+        file: ?FileDescriptor (null),
+        options: ?JsonOptions (null),
+        registry: ?SchemaRegistry (null)
+    ) DynamicMessage !Error {
+        return dynamic_from_json(descriptor, json_text, file, options, registry) !>
+    }
+
     /// Implements `ProtoMessage.to_proto_bytes`.
     + fn to_proto_bytes() String {
         let w = Writer.new(128)
@@ -345,36 +398,151 @@
 
             this.encode_single_value(w, field.number, field.type_name, val)
         }
+        if this.unknown_fields.length > 0 {
+            w.buffer.write(this.unknown_fields)
+        }
     }
 
-    fn clear_oneof(oneof_name: String) {
+    /// Merges wire fields from `r` into this `DynamicMessage`.
+    + fn merge_from_reader(r: Reader) !Error {
+        while true {
+            let tag_start = r.pos
+            let tag = (r.next_tag() !>) ?! break
+            let field_num, wt = tag
+            let field = this.descriptor.field_by_number(field_num)
+            if !isset(field) {
+                r.skip_field(wt) !>
+                if this.preserve_unknown_fields {
+                    this.unknown_fields.write(r.source.view(tag_start, r.pos - tag_start))
+                }
+                continue
+            }
+
+            if field.is_map {
+                if wt != WireType.len {
+                    throw .wire_type_mismatch("Expected length-delimited wire type for map field '%{field.name}'", r.pos)
+                }
+                r.count_element() !>
+                let entry_reader = r.read_submessage() !>
+                let k, v = this.decode_map_entry(field, entry_reader) !>
+                this.set_map_entry(field.name, k, v)
+                continue
+            }
+
+            if field.is_repeated {
+                this.decode_repeated_into(field, wt, r) !>
+                continue
+            }
+
+            // Singular (or oneof) field
+            if !is_scalar_type(field.type_name) && !this.is_enum_type(field.type_name) {
+                let sub_desc, sub_file = this.resolve_message_with_file(field.type_name)
+                if !isset(sub_desc) {
+                    throw .unknown_type("Unknown message type '%{field.type_name}' for field '%{field.name}'", r.pos)
+                }
+                expect_wire_type(wt, WireType.len, field.type_name, r.pos) !>
+                if field.is_oneof {
+                    this.clear_oneof(field.oneof_name, field.name)
+                }
+                let sub_reader = r.read_submessage() !>
+                // Proto3 merge semantics for repeated occurrences of singular/oneof submessage
+                let prev = this.get_message(field.name)
+                if isset(prev) {
+                    prev.merge_from_reader(sub_reader) !>
+                } else {
+                    let sub_msg = DynamicMessage.decode_reader(sub_desc, sub_reader, sub_file, this.registry, this.preserve_unknown_fields) !>
+                    this.fields.set(field.name, DynamicValue.from_message(sub_msg))
+                }
+                continue
+            }
+
+            let decoded = this.decode_single_value(field.type_name, wt, r) !>
+            if field.is_oneof {
+                this.clear_oneof(field.oneof_name, field.name)
+            }
+            this.fields.set(field.name, decoded)
+        }
+    }
+
+    fn clear_oneof(oneof_name: String, except_field: String ("")) {
         each this.descriptor.fields as f {
-            if f.oneof_name == oneof_name {
+            if f.oneof_name == oneof_name && f.name != except_field {
                 this.fields.remove(f.name)
             }
         }
     }
 
-    fn resolve_message(type_name: String) ?MessageDescriptor {
-        let nested = this.descriptor.find_message(type_name)
-        if isset(nested) : return nested
+    fn current_scope() Array[String] {
         let f = this.file
-        if isset(f) : return f.find_message(type_name)
-        return null
+        if isset(f) {
+            let found = f.find_message_scope(this.descriptor)
+            if isset(found) : return found
+        }
+        return Array[String]{ this.descriptor.name }
+    }
+
+    fn resolve_message_with_file(type_name: String) (?MessageDescriptor, ?FileDescriptor) {
+        let scope = this.current_scope()
+        let reg = this.registry
+        if isset(reg) {
+            let full = reg.resolve_message_full_name(type_name, this.file, scope)
+            if isset(full) {
+                let m = reg.find_message(full)
+                if isset(m) {
+                    let owner = reg.file_for_type(full) ?? this.file
+                    return (m, owner)
+                }
+            }
+        }
+        let f = this.file
+        if isset(f) {
+            let m = f.resolve_message_in_scope(type_name, scope)
+            if isset(m) : return (m, f)
+        }
+        if !type_name.starts_with(".") {
+            let nested = this.descriptor.find_message(type_name)
+            if isset(nested) : return (nested, this.file)
+        }
+        return (null, null)
+    }
+
+    fn resolve_message(type_name: String) ?MessageDescriptor {
+        let m, _ = this.resolve_message_with_file(type_name)
+        return m
     }
 
     fn resolve_enum(type_name: String) ?EnumDescriptor {
-        let nested = this.descriptor.find_enum(type_name)
-        if isset(nested) : return nested
+        let scope = this.current_scope()
+        let reg = this.registry
+        if isset(reg) {
+            let e = reg.resolve_enum(type_name, this.file, scope)
+            if isset(e) : return e
+        }
         let f = this.file
-        if isset(f) : return f.find_enum(type_name)
+        if isset(f) {
+            let e = f.resolve_enum_in_scope(type_name, scope)
+            if isset(e) : return e
+        }
+        if !type_name.starts_with(".") {
+            let nested = this.descriptor.find_enum(type_name)
+            if isset(nested) : return nested
+        }
         return null
     }
 
     fn is_enum_type(type_name: String) bool {
         if is_scalar_type(type_name) : return false
-        if isset(this.resolve_enum(type_name)) : return true
-        return false
+        return isset(this.resolve_enum(type_name))
+    }
+
+    fn full_message_name() String {
+        let scope = this.current_scope()
+        let joined = join_scope_segments(scope, scope.length)
+        let f = this.file
+        if isset(f) && f.package_name.bytes > 0 {
+            return "%{f.package_name}.%{joined}"
+        }
+        return joined
     }
 
     fn encode_single_value(w: Writer, field_num: u32, type_name: String, val: DynamicValue) {
@@ -433,12 +601,11 @@
         let use_packed = can_pack && (!isset(opt) || opt == "true")
 
         if use_packed {
-            let sub = Writer.new(items.length * 4)
+            let mark = w.begin_len_delimited(field.number)
             each items as item {
-                this.encode_raw_packable(sub, field.type_name, item)
+                this.encode_raw_packable(w, field.type_name, item)
             }
-            w.write_tag(field.number, WireType.len)
-            w.write_raw_bytes(sub.buffer)
+            w.end_len_delimited(mark)
             return
         }
 
@@ -449,67 +616,14 @@
 
     fn encode_map_field(w: Writer, field: FieldDescriptor, val: DynamicValue) {
         each val.map_value as entry {
-            let sub = Writer.new(32)
+            let mark = w.begin_len_delimited(field.number)
             if !entry.key.is_zero_value() {
-                this.encode_single_value(sub, 1, field.map_key_type, entry.key)
+                this.encode_single_value(w, 1, field.map_key_type, entry.key)
             }
             if !entry.value.is_zero_value() || entry.value.kind == DynamicKind.message_val {
-                this.encode_single_value(sub, 2, field.map_value_type, entry.value)
+                this.encode_single_value(w, 2, field.map_value_type, entry.value)
             }
-            w.write_tag(field.number, WireType.len)
-            w.write_raw_bytes(sub.buffer)
-        }
-    }
-
-    fn merge_from_reader(r: Reader) !Error {
-        while true {
-            let tag = (r.next_tag() !>) ?! break
-            let field_num, wt = tag
-            let field = this.descriptor.field_by_number(field_num)
-            if !isset(field) {
-                r.skip_field(wt) !>
-                continue
-            }
-
-            if field.is_map {
-                if wt != WireType.len {
-                    throw .wire_type_mismatch("Expected length-delimited wire type for map field '%{field.name}'", r.pos)
-                }
-                let entry_reader = r.read_submessage() !>
-                let k, v = this.decode_map_entry(field, entry_reader) !>
-                this.set_map_entry(field.name, k, v)
-                continue
-            }
-
-            if field.is_repeated {
-                this.decode_repeated_into(field, wt, r) !>
-                continue
-            }
-
-            // Singular (or oneof) field
-            if field.is_oneof {
-                this.clear_oneof(field.oneof_name)
-            }
-
-            if !is_scalar_type(field.type_name) && !this.is_enum_type(field.type_name) && wt == WireType.len {
-                let sub_desc = this.resolve_message(field.type_name)
-                if !isset(sub_desc) {
-                    throw .unknown_type("Unknown message type '%{field.type_name}' for field '%{field.name}'", r.pos)
-                }
-                let sub_reader = r.read_submessage() !>
-                // Proto3 merge semantics for repeated occurrences of singular submessage
-                let prev = this.get_message(field.name)
-                if isset(prev) {
-                    prev.merge_from_reader(sub_reader) !>
-                } else {
-                    let sub_msg = DynamicMessage.decode_reader(sub_desc, sub_reader, this.file) !>
-                    this.fields.set(field.name, DynamicValue.from_message(sub_msg))
-                }
-                continue
-            }
-
-            let decoded = this.decode_single_value(field.type_name, wt, r) !>
-            this.fields.set(field.name, decoded)
+            w.end_len_delimited(mark)
         }
     }
 
@@ -522,27 +636,47 @@
 
         let packable = is_packable_scalar(field.type_name) || this.is_enum_type(field.type_name)
         if packable && wt == WireType.len {
-            let sub = r.read_submessage() !>
+            let sub = r.read_packed_slice() !>
             let elem_wt = scalar_wire_type(field.type_name) ?? WireType.varint
             while !sub.is_eof {
+                sub.count_element() !>
                 items.append(this.decode_single_value(field.type_name, elem_wt, sub) !>)
             }
             return
         }
 
+        r.count_element() !>
         items.append(this.decode_single_value(field.type_name, wt, r) !>)
     }
 
     fn decode_map_entry(field: FieldDescriptor, r: Reader) (DynamicValue, DynamicValue) !Error {
         let key = default_dynamic_value(field.map_key_type)
-        let val = default_dynamic_value(field.map_value_type)
+        let val: DynamicValue = default_dynamic_value(field.map_value_type)
+        let val_is_message = false
+        if !is_scalar_type(field.map_value_type) && !this.is_enum_type(field.map_value_type) {
+            let val_desc, val_file = this.resolve_message_with_file(field.map_value_type)
+            if !isset(val_desc) {
+                throw .unknown_type("Unknown map value type '%{field.map_value_type}' for field '%{field.name}'", r.pos)
+            }
+            val = DynamicValue.from_message(DynamicMessage.new(val_desc, val_file, this.registry, this.preserve_unknown_fields))
+            val_is_message = true
+        }
         while true {
             let tag = (r.next_tag() !>) ?! break
             let num, wt = tag
             if num == 1 {
                 key = this.decode_single_value(field.map_key_type, wt, r) !>
             } else if num == 2 {
-                val = this.decode_single_value(field.map_value_type, wt, r) !>
+                if val_is_message {
+                    expect_wire_type(wt, WireType.len, field.map_value_type, r.pos) !>
+                    let vr = r.read_submessage() !>
+                    let existing_msg = val.message_value
+                    if isset(existing_msg) {
+                        existing_msg.merge_from_reader(vr) !>
+                    }
+                } else {
+                    val = this.decode_single_value(field.map_value_type, wt, r) !>
+                }
             } else {
                 r.skip_field(wt) !>
             }
@@ -613,14 +747,14 @@
                 return DynamicValue.from_bytes(r.read_bytes() !>)
             }
             default => {
-                let sub_desc = this.resolve_message(type_name)
+                let sub_desc, sub_file = this.resolve_message_with_file(type_name)
                 if isset(sub_desc) {
                     expect_wire_type(wt, WireType.len, type_name, r.pos) !>
                     let sub_reader = r.read_submessage() !>
-                    let sub_msg = DynamicMessage.decode_reader(sub_desc, sub_reader, this.file) !>
+                    let sub_msg = DynamicMessage.decode_reader(sub_desc, sub_reader, sub_file, this.registry, this.preserve_unknown_fields) !>
                     return DynamicValue.from_message(sub_msg)
                 }
-                if this.is_enum_type(type_name) || wt == WireType.varint {
+                if this.is_enum_type(type_name) {
                     expect_wire_type(wt, WireType.varint, type_name, r.pos) !>
                     return DynamicValue.from_enum(r.read_enum() !>)
                 }

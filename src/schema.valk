@@ -34,6 +34,16 @@
     + is_weak: bool (false)
 }
 
+/// A parsed `.proto` `extend` block (commonly used for custom options).
++ class ExtendDescriptor {
+    /// Extended message type name (e.g., `google.protobuf.FieldOptions`).
+    + extendee: String
+    /// Extension fields declared inside this `extend` block.
+    + fields: Array[FieldDescriptor] (.{})
+    /// Leading documentation comment, if any.
+    + doc: String ("")
+}
+
 /// A single value inside a `.proto` `enum`.
 + class EnumValueDescriptor {
     /// Enum value identifier (e.g., `STATUS_OK`).
@@ -77,6 +87,42 @@
             if v.name == name : return v
         }
         return null
+    }
+
+    /// Validates this enum definition (non-empty, proto3 zero-first rule, duplicate names/numbers,
+    /// and reserved range/name collisions).
+    + fn validate(is_proto3: bool (true)) !Error {
+        if this.values.length == 0 {
+            throw .syntax_error("Enum '%{this.name}' must define at least one value", 0, 0, 0)
+        }
+        if is_proto3 {
+            let first = this.values.get(0) !? EnumValueDescriptor { name: "", number: -1 }
+            if first.number != 0 {
+                throw .syntax_error("First value '%{first.name}' of proto3 enum '%{this.name}' must have number 0 (got %{first.number})", 0, 0, 0)
+            }
+        }
+        let seen_names = Map[bool]{}
+        let seen_nums = Array[i32]{}
+        each this.values as v {
+            if seen_names.has(v.name) {
+                throw .syntax_error("Duplicate enum value name '%{v.name}' in enum '%{this.name}'", 0, 0, 0)
+            }
+            seen_names.set(v.name, true)
+            if !this.allow_alias && seen_nums.contains(v.number) {
+                throw .syntax_error("Duplicate enum value number %{v.number} in enum '%{this.name}' without allow_alias", 0, 0, 0)
+            }
+            seen_nums.append(v.number)
+            each this.reserved_names as rn {
+                if rn == v.name {
+                    throw .syntax_error("Enum value name '%{v.name}' is reserved in enum '%{this.name}'", 0, 0, 0)
+                }
+            }
+            each this.reserved_ranges as rr {
+                if v.number >= rr.start && v.number <= rr.end {
+                    throw .syntax_error("Enum value number %{v.number} is reserved in enum '%{this.name}'", 0, 0, 0)
+                }
+            }
+        }
     }
 }
 
@@ -165,6 +211,8 @@
     + nested_messages: Array[MessageDescriptor] (.{})
     /// Nested `enum` definitions.
     + nested_enums: Array[EnumDescriptor] (.{})
+    /// Nested `extend` blocks.
+    + extensions: Array[ExtendDescriptor] (.{})
     /// Message-level options.
     + options: Array[ProtoOption] (.{})
     /// Reserved field number ranges.
@@ -229,6 +277,55 @@
         }
         return null
     }
+
+    /// Validates this message definition and all nested messages and enums.
+    + fn validate(is_proto3: bool (true)) !Error {
+        let seen_names = Map[bool]{}
+        let seen_nums = Array[u32]{}
+        each this.fields as f {
+            if f.number == 0 || f.number > MAX_FIELD_NUMBER || (f.number >= 19000 && f.number <= 19999) {
+                throw .invalid_field_number("Invalid field number %{f.number} on field '%{f.name}' in message '%{this.name}'", 0, 0, 0)
+            }
+            if seen_names.has(f.name) {
+                throw .syntax_error("Duplicate field name '%{f.name}' in message '%{this.name}'", 0, 0, 0)
+            }
+            seen_names.set(f.name, true)
+            if seen_nums.contains(f.number) {
+                throw .invalid_field_number("Duplicate field number %{f.number} in message '%{this.name}'", 0, 0, 0)
+            }
+            seen_nums.append(f.number)
+            if f.is_map && !is_valid_map_key_type(f.map_key_type) {
+                throw .syntax_error("Invalid map key type '%{f.map_key_type}' on field '%{f.name}' in message '%{this.name}'", 0, 0, 0)
+            }
+            each this.reserved_names as rn {
+                if rn == f.name {
+                    throw .syntax_error("Field name '%{f.name}' is reserved in message '%{this.name}'", 0, 0, 0)
+                }
+            }
+            let fnum_i32 = f.number.to(i32)
+            each this.reserved_ranges as rr {
+                if fnum_i32 >= rr.start && fnum_i32 <= rr.end {
+                    throw .invalid_field_number("Field number %{f.number} is reserved in message '%{this.name}'", 0, 0, 0)
+                }
+            }
+        }
+
+        let seen_nested = Map[bool]{}
+        each this.nested_enums as ne {
+            if seen_nested.has(ne.name) {
+                throw .syntax_error("Duplicate nested type '%{ne.name}' in message '%{this.name}'", 0, 0, 0)
+            }
+            seen_nested.set(ne.name, true)
+            ne.validate(is_proto3) !>
+        }
+        each this.nested_messages as nm {
+            if seen_nested.has(nm.name) {
+                throw .syntax_error("Duplicate nested type '%{nm.name}' in message '%{this.name}'", 0, 0, 0)
+            }
+            seen_nested.set(nm.name, true)
+            nm.validate(is_proto3) !>
+        }
+    }
 }
 
 /// A parsed `rpc` method inside a `.proto` `service`.
@@ -277,6 +374,8 @@
     + enums: Array[EnumDescriptor] (.{})
     /// Top-level `service` definitions.
     + services: Array[ServiceDescriptor] (.{})
+    /// Top-level `extend` blocks.
+    + extensions: Array[ExtendDescriptor] (.{})
     /// Leading file-level documentation comment, if any.
     + doc: String ("")
 
@@ -314,6 +413,48 @@
         return null
     }
 
+    /// Resolves a message type name starting from an enclosing message `scope` (innermost outward),
+    /// following protobuf lexical scoping rules.
+    + fn resolve_message_in_scope(name: String, scope: Array[String]) ?MessageDescriptor {
+        if name.starts_with(".") {
+            return this.find_message(name)
+        }
+        let depth = scope.length
+        while depth > 0 {
+            let prefix = join_scope_segments(scope, depth)
+            let found = this.find_message("%{prefix}.%{name}")
+            if isset(found) : return found
+            depth -= 1
+        }
+        return this.find_message(name)
+    }
+
+    /// Resolves an enum type name starting from an enclosing message `scope` (innermost outward),
+    /// following protobuf lexical scoping rules.
+    + fn resolve_enum_in_scope(name: String, scope: Array[String]) ?EnumDescriptor {
+        if name.starts_with(".") {
+            return this.find_enum(name)
+        }
+        let depth = scope.length
+        while depth > 0 {
+            let prefix = join_scope_segments(scope, depth)
+            let found = this.find_enum("%{prefix}.%{name}")
+            if isset(found) : return found
+            depth -= 1
+        }
+        return this.find_enum(name)
+    }
+
+    /// Returns the enclosing message scope path (e.g., `["Outer", "Inner"]`) for `target`,
+    /// or `null` if `target` does not belong to this file.
+    + fn find_message_scope(target: MessageDescriptor) ?Array[String] {
+        let path = Array[String]{}
+        each this.messages as m {
+            if find_message_scope_walk(m, target, path) : return path
+        }
+        return null
+    }
+
     /// Looks up a file-level option by name, or returns `null`.
     + fn get_option(name: String) ?String {
         each this.options as opt {
@@ -321,6 +462,49 @@
         }
         return null
     }
+
+    /// Validates all messages and enums in this file for duplicate names/numbers, reserved
+    /// range/name collisions, invalid field numbers, and proto3 enum zero-value rules.
+    + fn validate() !Error {
+        let is_proto3 = this.syntax == "proto3" || this.syntax.bytes == 0
+        let seen_top = Map[bool]{}
+        each this.enums as e {
+            if seen_top.has(e.name) {
+                throw .syntax_error("Duplicate top-level type '%{e.name}'", 0, 0, 0)
+            }
+            seen_top.set(e.name, true)
+            e.validate(is_proto3) !>
+        }
+        each this.messages as m {
+            if seen_top.has(m.name) {
+                throw .syntax_error("Duplicate top-level type '%{m.name}'", 0, 0, 0)
+            }
+            seen_top.set(m.name, true)
+            m.validate(is_proto3) !>
+        }
+    }
+}
+
+fn find_message_scope_walk(cur: MessageDescriptor, target: MessageDescriptor, path: Array[String]) bool {
+    path.append(cur.name)
+    if cur == target : return true
+    each cur.nested_messages as child {
+        if find_message_scope_walk(child, target, path) : return true
+    }
+    path.pop_last() _
+    return false
+}
+
+fn join_scope_segments(scope: Array[String], count: uint) String {
+    let buf = ByteBuffer.new(32)
+    let i: uint = 0
+    while i < count {
+        if i > 0 : buf.write_byte('.')
+        let seg = scope.get(i) !? ""
+        buf.write(seg)
+        i += 1
+    }
+    return buf.to_string()
 }
 
 /// Returns true if `type_name` is a built-in Protocol Buffers scalar type.

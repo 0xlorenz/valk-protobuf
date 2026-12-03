@@ -10,11 +10,25 @@ Namespaces: [main](#main)
 ## Aliases for 'main'
 
 ```js
+// Default maximum number of repeated/dynamic elements decoded by a `Reader` (`0` disables).
++ value DEFAULT_MAX_ELEMENTS (1000000)
+// Default maximum byte length of a single length-delimited payload or framed message (`0` disables).
++ value DEFAULT_MAX_MESSAGE_BYTES (67108864)
 // Maximum nested submessage depth allowed when decoding.
 + value MAX_DEPTH (100)
 // Maximum valid protobuf field number (`2^29 - 1`).
 + value MAX_FIELD_NUMBER (536870911)
+// Maximum nested message depth allowed when parsing `.proto` schemas.
++ value MAX_PARSE_DEPTH (100)
 ```
+
+### DEFAULT_MAX_ELEMENTS
+
+Default maximum number of repeated/dynamic elements decoded by a `Reader` (`0` disables).
+
+### DEFAULT_MAX_MESSAGE_BYTES
+
+Default maximum byte length of a single length-delimited payload or framed message (`0` disables).
 
 ### MAX_DEPTH
 
@@ -23,6 +37,10 @@ Maximum nested submessage depth allowed when decoding.
 ### MAX_FIELD_NUMBER
 
 Maximum valid protobuf field number (`2^29 - 1`).
+
+### MAX_PARSE_DEPTH
+
+Maximum nested message depth allowed when parsing `.proto` schemas.
 
 ## Enums for 'main'
 
@@ -50,6 +68,16 @@ Protocol Buffers wire types (proto3).
 ## Functions for 'main'
 
 ```js
+// Returns the encoded byte length of a tagged length-delimited field (`tag + length_varint + len`).
++ fn bytes_field_size(field: u32, len: uint) uint
+// Encodes `msg` into a caller-provided mutable byte slice `out` and returns the bytes written.
++ fn encode_in(msg: ProtoMessage, out: local mut &[u8]) uint !Error
+// Encodes `msg` and writes all wire bytes to `out`, returning the number of bytes written.
++ fn encode_into(msg: ProtoMessage, out: Writer) uint !io:IoError
+// Encodes `msg` directly into an existing `ByteBuffer` without allocating a new buffer.
++ fn encode_to_buffer(msg: ProtoMessage, buf: ByteBuffer) void
+// Returns the encoded varint byte length of a protobuf `enum` value.
++ fn enum_size(v: i32) uint
 // Reinterprets a raw 32-bit unsigned bit pattern as an IEEE-754 `f32`.
 + fn f32_from_bits(bits: u32) f32
 // Reinterprets an IEEE-754 `f32` value as its raw 32-bit unsigned bit pattern.
@@ -58,22 +86,88 @@ Protocol Buffers wire types (proto3).
 + fn f64_from_bits(bits: u64) f64
 // Reinterprets an IEEE-754 `f64` value as its raw 64-bit unsigned bit pattern.
 + fn f64_to_bits(v: f64) u64
-// Generates idiomatic Valk 0.8.10 source code from a parsed `FileDescriptor`.
+// Generates idiomatic Valk source code from a parsed `FileDescriptor`.
 + fn generate_valk(file: FileDescriptor, options: ?CodegenOptions (null)) String
+// Generates a single Valk source file from multiple `FileDescriptor`s sharing a `SchemaRegistry`.
++ fn generate_valk_bundle(files: Array[FileDescriptor], registry: ?SchemaRegistry (null), options: ?CodegenOptions (null)) String
+// Returns the canonical `.proto` source for a built-in Google Well-Known Type, or `null`.
++ fn get_well_known_proto(import_path: String) ?String
+// Returns the encoded varint byte length of a protobuf `int32` value (negative values use 10 bytes).
++ fn int32_size(v: i32) uint
+// Returns the encoded varint byte length of a protobuf `int64` value.
++ fn int64_size(v: i64) uint
 // Returns true if `type_name` is a scalar type that supports packed repeated encoding.
 + fn is_packable_scalar(type_name: String) bool
 // Returns true if `type_name` is a built-in Protocol Buffers scalar type.
 + fn is_scalar_type(type_name: String) bool
 // Returns true if `type_name` is a valid protobuf `map` key type.
 + fn is_valid_map_key_type(type_name: String) bool
+// Returns true if `data` contains strictly valid UTF-8 (RFC 3629: rejects overlong encodings, UTF-16 surrogates U+D800..U+DFFF, and code points above U+10FFFF).
++ fn is_valid_utf8(data: local &[u8]) bool
+// Returns true if `import_path` is a built-in Google Well-Known Type `.proto` file.
++ fn is_well_known_proto(import_path: String) bool
+// Decodes standard or URL-safe base64 (`+`/`/` or `-`/`_`, optional padding) into raw bytes.
++ fn json_decode_bytes(text: String) String !Error
+// Encodes raw bytes as standard padded base64 for proto3 JSON `bytes` fields.
++ fn json_encode_bytes(data: local &[u8]) String
+// Parses a proto3 JSON boolean value.
++ fn json_parse_bool(val: Value) bool !Error
+// Parses a proto3 JSON map key string (`"true"` or `"false"`) into `bool`.
++ fn json_parse_bool_key(k: String) bool !Error
+// Parses a proto3 JSON value into `f32` (supporting `"NaN"`, `"Infinity"`, `"-Infinity"`).
++ fn json_parse_f32(val: Value) f32 !Error
+// Parses a proto3 JSON value into `f64` (supporting `"NaN"`, `"Infinity"`, `"-Infinity"`).
++ fn json_parse_f64(val: Value) f64 !Error
+// Parses a proto3 JSON value (number or string) into `i32`.
++ fn json_parse_i32(val: Value) i32 !Error
+// Parses a proto3 JSON value (string or number) into `i64`.
++ fn json_parse_i64(val: Value) i64 !Error
+// Parses a proto3 JSON string value.
++ fn json_parse_string(val: Value) String !Error
+// Parses a proto3 JSON value (number or string) into `u32`.
++ fn json_parse_u32(val: Value) u32 !Error
+// Parses a proto3 JSON value (string or number) into `u64`.
++ fn json_parse_u64(val: Value) u64 !Error
+// Formats an IEEE-754 `f32` for proto3 JSON (handling `NaN`, `Infinity`, `-Infinity`).
++ fn json_value_from_f32(v: f32) Value
+// Formats an IEEE-754 `f64` for proto3 JSON (handling `NaN`, `Infinity`, `-Infinity`).
++ fn json_value_from_f64(v: f64) Value
+// Formats a signed 64-bit integer as a proto3 JSON string value.
++ fn json_value_from_i64(v: i64) Value
+// Formats an unsigned 64-bit integer as a proto3 JSON string value.
++ fn json_value_from_u64(v: u64) Value
+// Returns the byte length of a length-prefixed payload (length varint + `len` bytes).
++ fn len_delimited_size(len: uint) uint
 // Encodes a field number and wire type into a protobuf tag varint value.
 + fn make_tag(field_number: u32, wire_type: WireType) u32
 // Parses a `.proto` (proto3) schema source string into a `FileDescriptor` AST.
 + fn parse_proto(source: String) FileDescriptor !Error
+// Reads a single varint-length-prefixed protobuf message frame from `input`.
++ fn read_delimited_from(input: Reader, max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES)) ?String !Error
 // Returns the wire type for a built-in scalar `type_name`, or `null` if non-scalar.
 + fn scalar_wire_type(type_name: String) ?WireType
+// Returns the encoded varint byte length of a ZigZag `sint32` value.
++ fn sint32_size(v: i32) uint
+// Returns the encoded varint byte length of a ZigZag `sint64` value.
++ fn sint64_size(v: i64) uint
+// Converts a `.proto` `snake_case` field name into canonical proto3 `lowerCamelCase`.
++ fn snake_to_camel(name: String) String
+// Returns the encoded byte length of a field tag for `field`.
++ fn tag_size(field: u32) uint
+// Returns the encoded varint byte length of a protobuf `uint32` value.
++ fn uint32_size(v: u32) uint
+// Returns the encoded varint byte length of a protobuf `uint64` value.
++ fn uint64_size(v: u64) uint
+// Returns the encoded byte length of an unsigned 64-bit base-128 varint (`1 ..= 10`).
++ fn varint_size(v: u64) uint
+// Parses and returns the `FileDescriptor` for a built-in Google Well-Known Type, or `null`.
++ fn well_known_file(import_path: String) ?FileDescriptor
+// Returns the list of built-in Google Well-Known Type `.proto` import paths.
++ fn well_known_proto_paths() Array[String]
 // Parses a raw 3-bit wire type value into `WireType`.
 + fn wire_type_from_u8(v: u8, offset: uint (0)) WireType !Error
+// Writes `msg` with a varint length prefix (protobuf delimited framing) to `out` and returns the total bytes written (length varint + payload).
++ fn write_delimited_into(msg: ProtoMessage, out: Writer) uint !io:IoError
 // ZigZag-decodes an unsigned 32-bit integer into a signed 32-bit integer (`sint32`).
 + fn zigzag_decode32(v: u32) i32
 // ZigZag-decodes an unsigned 64-bit integer into a signed 64-bit integer (`sint64`).
@@ -83,6 +177,28 @@ Protocol Buffers wire types (proto3).
 // ZigZag-encodes a signed 64-bit integer (`sint64`) into an unsigned 64-bit integer.
 + fn zigzag_encode64(v: i64) u64
 ```
+
+### bytes_field_size
+
+Returns the encoded byte length of a tagged length-delimited field (`tag + length_varint + len`).
+
+### encode_in
+
+Encodes `msg` into a caller-provided mutable byte slice `out` and returns the bytes written.
+
+Throws `.length_overflow` if `out` is too small to hold the encoded message.
+
+### encode_into
+
+Encodes `msg` and writes all wire bytes to `out`, returning the number of bytes written.
+
+### encode_to_buffer
+
+Encodes `msg` directly into an existing `ByteBuffer` without allocating a new buffer.
+
+### enum_size
+
+Returns the encoded varint byte length of a protobuf `enum` value.
 
 ### f32_from_bits
 
@@ -102,12 +218,29 @@ Reinterprets an IEEE-754 `f64` value as its raw 64-bit unsigned bit pattern.
 
 ### generate_valk
 
-Generates idiomatic Valk 0.8.10 source code from a parsed `FileDescriptor`.
+Generates idiomatic Valk source code from a parsed `FileDescriptor`.
 
 Emits:
 - `+ enum` definitions for top-level and nested protobuf enums, with `<Name>_from_proto(v: i32)` converters.
-- `+ class` definitions implementing `protobuf.ProtoMessage` (`encode_proto`, `to_proto_bytes`,
-  `decode_proto`, `decode_proto_reader`, and `merge_proto_reader`).
+- `+ class` definitions implementing `protobuf.ProtoMessage` (`proto_size`, `encode_proto`,
+  `to_proto_bytes`, `decode_proto`, `decode_proto_slice`, `decode_proto_reader`, and
+  `merge_proto_reader`), plus `set_<field>` / `clear_<oneof>` exclusivity helpers.
+
+### generate_valk_bundle
+
+Generates a single Valk source file from multiple `FileDescriptor`s sharing a `SchemaRegistry`.
+
+### get_well_known_proto
+
+Returns the canonical `.proto` source for a built-in Google Well-Known Type, or `null`.
+
+### int32_size
+
+Returns the encoded varint byte length of a protobuf `int32` value (negative values use 10 bytes).
+
+### int64_size
+
+Returns the encoded varint byte length of a protobuf `int64` value.
 
 ### is_packable_scalar
 
@@ -121,6 +254,79 @@ Returns true if `type_name` is a built-in Protocol Buffers scalar type.
 
 Returns true if `type_name` is a valid protobuf `map` key type.
 
+### is_valid_utf8
+
+Returns true if `data` contains strictly valid UTF-8 (RFC 3629: rejects overlong encodings,
+UTF-16 surrogates U+D800..U+DFFF, and code points above U+10FFFF).
+
+### is_well_known_proto
+
+Returns true if `import_path` is a built-in Google Well-Known Type `.proto` file.
+
+### json_decode_bytes
+
+Decodes standard or URL-safe base64 (`+`/`/` or `-`/`_`, optional padding) into raw bytes.
+
+### json_encode_bytes
+
+Encodes raw bytes as standard padded base64 for proto3 JSON `bytes` fields.
+
+### json_parse_bool
+
+Parses a proto3 JSON boolean value.
+
+### json_parse_bool_key
+
+Parses a proto3 JSON map key string (`"true"` or `"false"`) into `bool`.
+
+### json_parse_f32
+
+Parses a proto3 JSON value into `f32` (supporting `"NaN"`, `"Infinity"`, `"-Infinity"`).
+
+### json_parse_f64
+
+Parses a proto3 JSON value into `f64` (supporting `"NaN"`, `"Infinity"`, `"-Infinity"`).
+
+### json_parse_i32
+
+Parses a proto3 JSON value (number or string) into `i32`.
+
+### json_parse_i64
+
+Parses a proto3 JSON value (string or number) into `i64`.
+
+### json_parse_string
+
+Parses a proto3 JSON string value.
+
+### json_parse_u32
+
+Parses a proto3 JSON value (number or string) into `u32`.
+
+### json_parse_u64
+
+Parses a proto3 JSON value (string or number) into `u64`.
+
+### json_value_from_f32
+
+Formats an IEEE-754 `f32` for proto3 JSON (handling `NaN`, `Infinity`, `-Infinity`).
+
+### json_value_from_f64
+
+Formats an IEEE-754 `f64` for proto3 JSON (handling `NaN`, `Infinity`, `-Infinity`).
+
+### json_value_from_i64
+
+Formats a signed 64-bit integer as a proto3 JSON string value.
+
+### json_value_from_u64
+
+Formats an unsigned 64-bit integer as a proto3 JSON string value.
+
+### len_delimited_size
+
+Returns the byte length of a length-prefixed payload (length varint + `len` bytes).
+
 ### make_tag
 
 Encodes a field number and wire type into a protobuf tag varint value.
@@ -129,13 +335,63 @@ Encodes a field number and wire type into a protobuf tag varint value.
 
 Parses a `.proto` (proto3) schema source string into a `FileDescriptor` AST.
 
+### read_delimited_from
+
+Reads a single varint-length-prefixed protobuf message frame from `input`.
+
+Returns `null` on clean EOF before the first byte of the length prefix.
+Throws `.truncated` on premature EOF mid-frame, `.varint_overflow` on an invalid length
+varint, `.length_overflow` when the frame exceeds `max_message_bytes`, or `.invalid_value`
+on an underlying I/O error.
+
 ### scalar_wire_type
 
 Returns the wire type for a built-in scalar `type_name`, or `null` if non-scalar.
 
+### sint32_size
+
+Returns the encoded varint byte length of a ZigZag `sint32` value.
+
+### sint64_size
+
+Returns the encoded varint byte length of a ZigZag `sint64` value.
+
+### snake_to_camel
+
+Converts a `.proto` `snake_case` field name into canonical proto3 `lowerCamelCase`.
+
+### tag_size
+
+Returns the encoded byte length of a field tag for `field`.
+
+### uint32_size
+
+Returns the encoded varint byte length of a protobuf `uint32` value.
+
+### uint64_size
+
+Returns the encoded varint byte length of a protobuf `uint64` value.
+
+### varint_size
+
+Returns the encoded byte length of an unsigned 64-bit base-128 varint (`1 ..= 10`).
+
+### well_known_file
+
+Parses and returns the `FileDescriptor` for a built-in Google Well-Known Type, or `null`.
+
+### well_known_proto_paths
+
+Returns the list of built-in Google Well-Known Type `.proto` import paths.
+
 ### wire_type_from_u8
 
 Parses a raw 3-bit wire type value into `WireType`.
+
+### write_delimited_into
+
+Writes `msg` with a varint length prefix (protobuf delimited framing) to `out` and returns
+the total bytes written (length varint + payload).
 
 ### zigzag_decode32
 
@@ -156,18 +412,125 @@ ZigZag-encodes a signed 64-bit integer (`sint64`) into an unsigned 64-bit intege
 ## Classes for 'main'
 
 ```js
+// Well-Known Type `google.protobuf.Any`: arbitrary serialized message along with a type URL.
++ class Any is ProtoMessage {
+    // URL/resource name uniquely identifying the type of the serialized message (e.g., `"type.googleapis.com/pkg.Msg"`).
+    + type_url: String
+    // Serialized protobuf wire bytes of the packed message.
+    + value: String
+
+    // Decodes an `Any` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Any !Error
+    // Decodes an `Any` from `r`.
+    + static fn decode_proto_reader(r: Reader) Any !Error
+    // Decodes an `Any` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Any !Error
+    // Encodes this `Any` into `w`.
+    + fn encode_proto(w: Writer) void
+    // Decodes an `Any` from JSON text.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Any !Error
+    // Decodes an `Any` from a JSON object.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Any !Error
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Packs `msg` into an `Any` message with `type_url`.
+    + static fn pack(type_url: String, msg: ProtoMessage) Any
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Serializes this `Any` into JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this `Any` into a JSON object (`typeUrl` and base64 `value`).
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this `Any` into protobuf wire bytes.
+    + fn to_proto_bytes() String
+    // Returns the protobuf message type name after the last `'/'` in `type_url`.
+    + fn type_name() String
+}
+```
+
+### Any
+
+Well-Known Type `google.protobuf.Any`: arbitrary serialized message along with a type URL.
+
+#### type_url
+
+URL/resource name uniquely identifying the type of the serialized message (e.g., `"type.googleapis.com/pkg.Msg"`).
+
+#### value
+
+Serialized protobuf wire bytes of the packed message.
+
+#### decode_proto
+
+Decodes an `Any` from wire bytes.
+
+#### decode_proto_reader
+
+Decodes an `Any` from `r`.
+
+#### decode_proto_slice
+
+Decodes an `Any` from a heap-backed byte slice.
+
+#### encode_proto
+
+Encodes this `Any` into `w`.
+
+#### from_json
+
+Decodes an `Any` from JSON text.
+
+#### from_json_value
+
+Decodes an `Any` from a JSON object.
+
+#### merge_proto_reader
+
+Merges protobuf wire fields from `r`.
+
+#### pack
+
+Packs `msg` into an `Any` message with `type_url`.
+
+#### proto_size
+
+Returns the encoded protobuf wire size in bytes.
+
+#### to_json
+
+Serializes this `Any` into JSON text.
+
+#### to_json_value
+
+Converts this `Any` into a JSON object (`typeUrl` and base64 `value`).
+
+#### to_proto_bytes
+
+Encodes this `Any` into protobuf wire bytes.
+
+#### type_name
+
+Returns the protobuf message type name after the last `'/'` in `type_url`.
+
+```js
 // Configuration options for Valk code generation from a parsed `.proto` file.
 + class CodegenOptions {
     // Emit gRPC service interfaces, registration helpers, and client stubs for `service` blocks.
     + emit_grpc: bool
     // Emit the standard generated-file header comment at the top of output.
     + emit_header: bool
+    // Emit canonical proto3 JSON `to_json` / `from_json` methods on generated classes and enums.
+    + emit_json: bool
     // Module name imported for the gRPC runtime (`use <grpc_import>`).
     + grpc_import: String
+    // Preserve unknown wire fields in an `unknown_fields: ByteBuffer` property across decode/encode.
+    + preserve_unknown_fields: bool
     // Module name imported for the protobuf runtime (`use <protobuf_import>`).
     + protobuf_import: String
     // Emit `+` public visibility modifiers on generated types, fields, and methods.
     + public_types: bool
+    // Optional `SchemaRegistry` used to resolve imported messages, enums, and Well-Known Types.
+    + registry: ?SchemaRegistry
 }
 ```
 
@@ -183,9 +546,17 @@ Emit gRPC service interfaces, registration helpers, and client stubs for `servic
 
 Emit the standard generated-file header comment at the top of output.
 
+#### emit_json
+
+Emit canonical proto3 JSON `to_json` / `from_json` methods on generated classes and enums.
+
 #### grpc_import
 
 Module name imported for the gRPC runtime (`use <grpc_import>`).
+
+#### preserve_unknown_fields
+
+Preserve unknown wire fields in an `unknown_fields: ByteBuffer` property across decode/encode.
 
 #### protobuf_import
 
@@ -194,6 +565,111 @@ Module name imported for the protobuf runtime (`use <protobuf_import>`).
 #### public_types
 
 Emit `+` public visibility modifiers on generated types, fields, and methods.
+
+#### registry
+
+Optional `SchemaRegistry` used to resolve imported messages, enums, and Well-Known Types.
+
+```js
+// Well-Known Type `google.protobuf.Duration`: signed fixed-length span of time.
++ class Duration is ProtoMessage {
+    // Signed fractions of a second at nanosecond resolution (`-999_999_999 ..= 999_999_999`).
+    + nanos: i32
+    // Signed seconds of the span of time.
+    + seconds: i64
+
+    // Decodes a `Duration` from protobuf wire bytes.
+    + static fn decode_proto(data: local &[u8]) Duration !Error
+    // Decodes a `Duration` from a `Reader`.
+    + static fn decode_proto_reader(r: Reader) Duration !Error
+    // Decodes a `Duration` from a heap-backed byte slice without copying.
+    + static fn decode_proto_slice(data: &[u8]) Duration !Error
+    // Encodes this duration into `w`.
+    + fn encode_proto(w: Writer) void
+    // Parses a proto3 JSON duration string (e.g., `"1.5s"`, `"-0.25s"`) into a `Duration`.
+    + static fn from_duration_string(text: String) Duration !Error
+    // Parses canonical proto3 JSON text into a `Duration`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Duration !Error
+    // Parses a canonical proto3 JSON `json.Value` into a `Duration`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Duration !Error
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Formats this duration as a canonical proto3 JSON duration string (e.g., `"3.500s"`, `"-1s"`).
+    + fn to_duration_string() String
+    // Serializes this duration as a canonical proto3 JSON string.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this duration into its canonical proto3 JSON string value.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this duration into protobuf wire bytes.
+    + fn to_proto_bytes() String
+}
+```
+
+### Duration
+
+Well-Known Type `google.protobuf.Duration`: signed fixed-length span of time.
+
+#### nanos
+
+Signed fractions of a second at nanosecond resolution (`-999_999_999 ..= 999_999_999`).
+
+#### seconds
+
+Signed seconds of the span of time.
+
+#### decode_proto
+
+Decodes a `Duration` from protobuf wire bytes.
+
+#### decode_proto_reader
+
+Decodes a `Duration` from a `Reader`.
+
+#### decode_proto_slice
+
+Decodes a `Duration` from a heap-backed byte slice without copying.
+
+#### encode_proto
+
+Encodes this duration into `w`.
+
+#### from_duration_string
+
+Parses a proto3 JSON duration string (e.g., `"1.5s"`, `"-0.25s"`) into a `Duration`.
+
+#### from_json
+
+Parses canonical proto3 JSON text into a `Duration`.
+
+#### from_json_value
+
+Parses a canonical proto3 JSON `json.Value` into a `Duration`.
+
+#### merge_proto_reader
+
+Merges protobuf wire fields from `r`.
+
+#### proto_size
+
+Returns the encoded protobuf wire size in bytes.
+
+#### to_duration_string
+
+Formats this duration as a canonical proto3 JSON duration string (e.g., `"3.500s"`, `"-1s"`).
+
+#### to_json
+
+Serializes this duration as a canonical proto3 JSON string.
+
+#### to_json_value
+
+Converts this duration into its canonical proto3 JSON string value.
+
+#### to_proto_bytes
+
+Encodes this duration into protobuf wire bytes.
 
 ```js
 // Key/value entry inside a dynamic protobuf `map<K, V>` field.
@@ -226,17 +702,27 @@ Decoded map value.
     + fields: Map[DynamicValue]
     // Optional enclosing `FileDescriptor` used to resolve sibling message and enum types.
     + file: ?FileDescriptor
+    // When true, unknown wire fields are captured into `unknown_fields` and re-emitted on encode.
+    + preserve_unknown_fields: bool
+    // Optional `SchemaRegistry` used to resolve imported cross-file types and Well-Known Types.
+    + registry: ?SchemaRegistry
+    // Raw wire bytes of preserved unknown fields (populated when `preserve_unknown_fields` is true).
+    + unknown_fields: ByteBuffer
 
     // Removes field `name` from this message.
     + fn clear(name: String) void
     // Decodes protobuf wire bytes into a `DynamicMessage` described by `descriptor`.
-    + static fn decode(descriptor: MessageDescriptor, data: local &[u8], file: ?FileDescriptor (null)) DynamicMessage !Error
-    // Decodes a `DynamicMessage` from an existing `Reader` (preserving depth limits).
-    + static fn decode_reader(descriptor: MessageDescriptor, r: Reader, file: ?FileDescriptor (null)) DynamicMessage !Error
+    + static fn decode(descriptor: MessageDescriptor, data: local &[u8], file: ?FileDescriptor (null), registry: ?SchemaRegistry (null), preserve_unknown_fields: bool (false)) DynamicMessage !Error
+    // Decodes a `DynamicMessage` from an existing `Reader` (preserving depth and DoS limits).
+    + static fn decode_reader(descriptor: MessageDescriptor, r: Reader, file: ?FileDescriptor (null), registry: ?SchemaRegistry (null), preserve_unknown_fields: bool (false)) DynamicMessage !Error
+    // Zero-copy decodes a `DynamicMessage` from a heap-backed byte slice `data`.
+    + static fn decode_slice(descriptor: MessageDescriptor, data: &[u8], file: ?FileDescriptor (null), registry: ?SchemaRegistry (null), preserve_unknown_fields: bool (false)) DynamicMessage !Error
     // Encodes this dynamic message into protobuf wire bytes.
     + fn encode() String
     // Implements `ProtoMessage.encode_proto`.
     + fn encode_proto(w: Writer) void
+    // Deserializes canonical proto3 JSON text into a `DynamicMessage`.
+    + static fn from_json(descriptor: MessageDescriptor, json_text: String, file: ?FileDescriptor (null), options: ?JsonOptions (null), registry: ?SchemaRegistry (null)) DynamicMessage !Error
     // Returns the `DynamicValue` for field `name`, or `null` if unset.
     + fn get(name: String) ?DynamicValue
     // Gets a `bool` field or `false` if unset.
@@ -265,8 +751,10 @@ Decoded map value.
     + fn get_uint64(name: String) u64
     // Returns true if a field named `name` has been set on this message.
     + fn has(name: String) bool
+    // Merges wire fields from `r` into this `DynamicMessage`.
+    + fn merge_from_reader(r: Reader) void !Error
     // Creates an empty dynamic message for `descriptor`.
-    + static fn new(descriptor: MessageDescriptor, file: ?FileDescriptor (null)) DynamicMessage
+    + static fn new(descriptor: MessageDescriptor, file: ?FileDescriptor (null), registry: ?SchemaRegistry (null), preserve_unknown_fields: bool (false)) DynamicMessage
     // Sets field `name` to `value`, clearing sibling fields if `name` belongs to a `oneof`.
     + fn set(name: String, value: DynamicValue) void
     // Sets a `bool` field.
@@ -295,6 +783,8 @@ Decoded map value.
     + fn set_uint32(name: String, v: u32) void
     // Sets a `uint64` field.
     + fn set_uint64(name: String, v: u64) void
+    // Serializes this dynamic message into canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String
     // Implements `ProtoMessage.to_proto_bytes`.
     + fn to_proto_bytes() String
 }
@@ -316,6 +806,18 @@ Populated field values keyed by field name.
 
 Optional enclosing `FileDescriptor` used to resolve sibling message and enum types.
 
+#### preserve_unknown_fields
+
+When true, unknown wire fields are captured into `unknown_fields` and re-emitted on encode.
+
+#### registry
+
+Optional `SchemaRegistry` used to resolve imported cross-file types and Well-Known Types.
+
+#### unknown_fields
+
+Raw wire bytes of preserved unknown fields (populated when `preserve_unknown_fields` is true).
+
 #### clear
 
 Removes field `name` from this message.
@@ -326,7 +828,11 @@ Decodes protobuf wire bytes into a `DynamicMessage` described by `descriptor`.
 
 #### decode_reader
 
-Decodes a `DynamicMessage` from an existing `Reader` (preserving depth limits).
+Decodes a `DynamicMessage` from an existing `Reader` (preserving depth and DoS limits).
+
+#### decode_slice
+
+Zero-copy decodes a `DynamicMessage` from a heap-backed byte slice `data`.
 
 #### encode
 
@@ -335,6 +841,10 @@ Encodes this dynamic message into protobuf wire bytes.
 #### encode_proto
 
 Implements `ProtoMessage.encode_proto`.
+
+#### from_json
+
+Deserializes canonical proto3 JSON text into a `DynamicMessage`.
 
 #### get
 
@@ -391,6 +901,10 @@ Gets a `uint64` field or `0` if unset.
 #### has
 
 Returns true if a field named `name` has been set on this message.
+
+#### merge_from_reader
+
+Merges wire fields from `r` into this `DynamicMessage`.
 
 #### new
 
@@ -451,6 +965,10 @@ Sets a `uint32` field.
 #### set_uint64
 
 Sets a `uint64` field.
+
+#### to_json
+
+Serializes this dynamic message into canonical proto3 JSON text.
 
 #### to_proto_bytes
 
@@ -575,6 +1093,82 @@ Returns true if two scalar keys are equal (used for map key deduplication).
 Looks up a string-keyed entry in a `map_val`, or returns `null`.
 
 ```js
+// Well-Known Type `google.protobuf.Empty`: generic empty message.
++ class Empty is ProtoMessage {
+    // Decodes an `Empty` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Empty !Error
+    // Decodes an `Empty` from `r`.
+    + static fn decode_proto_reader(r: Reader) Empty !Error
+    // Decodes an `Empty` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Empty !Error
+    // Encodes nothing (empty message).
+    + fn encode_proto(w: Writer) void
+    // Parses JSON text into an `Empty`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Empty !Error
+    // Parses a JSON object into an `Empty`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Empty !Error
+    // Skips any unknown wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Returns `0`.
+    + fn proto_size() uint
+    // Serializes this `Empty` as `"{}"`.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this `Empty` to an empty JSON object `{}`.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Returns `""`.
+    + fn to_proto_bytes() String
+}
+```
+
+### Empty
+
+Well-Known Type `google.protobuf.Empty`: generic empty message.
+
+#### decode_proto
+
+Decodes an `Empty` from wire bytes.
+
+#### decode_proto_reader
+
+Decodes an `Empty` from `r`.
+
+#### decode_proto_slice
+
+Decodes an `Empty` from a heap-backed byte slice.
+
+#### encode_proto
+
+Encodes nothing (empty message).
+
+#### from_json
+
+Parses JSON text into an `Empty`.
+
+#### from_json_value
+
+Parses a JSON object into an `Empty`.
+
+#### merge_proto_reader
+
+Skips any unknown wire fields from `r`.
+
+#### proto_size
+
+Returns `0`.
+
+#### to_json
+
+Serializes this `Empty` as `"{}"`.
+
+#### to_json_value
+
+Converts this `Empty` to an empty JSON object `{}`.
+
+#### to_proto_bytes
+
+Returns `""`.
+
+```js
 // A parsed `.proto` `enum` definition.
 + class EnumDescriptor {
     // True when `option allow_alias = true;` was declared.
@@ -592,6 +1186,8 @@ Looks up a string-keyed entry in a `map_val`, or returns `null`.
     // Enum values in declaration order.
     + values: Array[EnumValueDescriptor]
 
+    // Validates this enum definition (non-empty, proto3 zero-first rule, duplicate names/numbers, and reserved range/name collisions).
+    + fn validate(is_proto3: bool (true)) void !Error
     // Finds an enum value by `name`, or returns `null`.
     + fn value_by_name(name: String) ?EnumValueDescriptor
     // Finds the first enum value matching `number`, or returns `null`.
@@ -630,6 +1226,11 @@ Reserved numeric ranges.
 #### values
 
 Enum values in declaration order.
+
+#### validate
+
+Validates this enum definition (non-empty, proto3 zero-first rule, duplicate names/numbers,
+and reserved range/name collisions).
 
 #### value_by_name
 
@@ -729,6 +1330,34 @@ Returns the error description carried by any variant.
 #### offset
 
 Returns the byte offset associated with the error, or `0` if unavailable.
+
+```js
+// A parsed `.proto` `extend` block (commonly used for custom options).
++ class ExtendDescriptor {
+    // Leading documentation comment, if any.
+    + doc: String
+    // Extended message type name (e.g., `google.protobuf.FieldOptions`).
+    + extendee: String
+    // Extension fields declared inside this `extend` block.
+    + fields: Array[FieldDescriptor]
+}
+```
+
+### ExtendDescriptor
+
+A parsed `.proto` `extend` block (commonly used for custom options).
+
+#### doc
+
+Leading documentation comment, if any.
+
+#### extendee
+
+Extended message type name (e.g., `google.protobuf.FieldOptions`).
+
+#### fields
+
+Extension fields declared inside this `extend` block.
 
 ```js
 // A parsed field inside a `.proto` `message` or `oneof`.
@@ -838,12 +1467,97 @@ Returns true if this repeated field should be encoded packed (proto3 default for
 Returns true if this field is `repeated` (and not a map).
 
 ```js
+// Well-Known Type `google.protobuf.FieldMask`: set of symbolic field paths.
++ class FieldMask is ProtoMessage {
+    // Field mask paths (e.g., `"user.display_name"`).
+    + paths: Array[String]
+
+    // Decodes a `FieldMask` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) FieldMask !Error
+    // Decodes a `FieldMask` from `r`.
+    + static fn decode_proto_reader(r: Reader) FieldMask !Error
+    // Decodes a `FieldMask` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) FieldMask !Error
+    // Encodes this `FieldMask` into `w`.
+    + fn encode_proto(w: Writer) void
+    // Decodes canonical proto3 JSON text into a `FieldMask`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) FieldMask !Error
+    // Decodes a canonical proto3 comma-separated JSON string into a `FieldMask`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) FieldMask !Error
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Serializes this `FieldMask` into canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this `FieldMask` into its canonical proto3 comma-separated camelCase JSON string.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this `FieldMask` into protobuf wire bytes.
+    + fn to_proto_bytes() String
+}
+```
+
+### FieldMask
+
+Well-Known Type `google.protobuf.FieldMask`: set of symbolic field paths.
+
+#### paths
+
+Field mask paths (e.g., `"user.display_name"`).
+
+#### decode_proto
+
+Decodes a `FieldMask` from wire bytes.
+
+#### decode_proto_reader
+
+Decodes a `FieldMask` from `r`.
+
+#### decode_proto_slice
+
+Decodes a `FieldMask` from a heap-backed byte slice.
+
+#### encode_proto
+
+Encodes this `FieldMask` into `w`.
+
+#### from_json
+
+Decodes canonical proto3 JSON text into a `FieldMask`.
+
+#### from_json_value
+
+Decodes a canonical proto3 comma-separated JSON string into a `FieldMask`.
+
+#### merge_proto_reader
+
+Merges protobuf wire fields from `r`.
+
+#### proto_size
+
+Returns the encoded protobuf wire size in bytes.
+
+#### to_json
+
+Serializes this `FieldMask` into canonical proto3 JSON text.
+
+#### to_json_value
+
+Converts this `FieldMask` into its canonical proto3 comma-separated camelCase JSON string.
+
+#### to_proto_bytes
+
+Encodes this `FieldMask` into protobuf wire bytes.
+
+```js
 // Root AST representing a parsed `.proto` file.
 + class FileDescriptor {
     // Leading file-level documentation comment, if any.
     + doc: String
     // Top-level `enum` definitions.
     + enums: Array[EnumDescriptor]
+    // Top-level `extend` blocks.
+    + extensions: Array[ExtendDescriptor]
     // `import` statements.
     + imports: Array[ImportDescriptor]
     // Top-level `message` definitions.
@@ -861,8 +1575,16 @@ Returns true if this field is `repeated` (and not a map).
     + fn find_enum(name: String) ?EnumDescriptor
     // Finds a message by unqualified, dotted nested, or package-qualified name.
     + fn find_message(name: String) ?MessageDescriptor
+    // Returns the enclosing message scope path (e.g., `["Outer", "Inner"]`) for `target`, or `null` if `target` does not belong to this file.
+    + fn find_message_scope(target: MessageDescriptor) ?Array[String]
     // Looks up a file-level option by name, or returns `null`.
     + fn get_option(name: String) ?String
+    // Resolves an enum type name starting from an enclosing message `scope` (innermost outward), following protobuf lexical scoping rules.
+    + fn resolve_enum_in_scope(name: String, scope: Array[String]) ?EnumDescriptor
+    // Resolves a message type name starting from an enclosing message `scope` (innermost outward), following protobuf lexical scoping rules.
+    + fn resolve_message_in_scope(name: String, scope: Array[String]) ?MessageDescriptor
+    // Validates all messages and enums in this file for duplicate names/numbers, reserved range/name collisions, invalid field numbers, and proto3 enum zero-value rules.
+    + fn validate() void !Error
 }
 ```
 
@@ -877,6 +1599,10 @@ Leading file-level documentation comment, if any.
 #### enums
 
 Top-level `enum` definitions.
+
+#### extensions
+
+Top-level `extend` blocks.
 
 #### imports
 
@@ -910,9 +1636,29 @@ Finds an enum by unqualified, dotted nested, or package-qualified name.
 
 Finds a message by unqualified, dotted nested, or package-qualified name.
 
+#### find_message_scope
+
+Returns the enclosing message scope path (e.g., `["Outer", "Inner"]`) for `target`,
+or `null` if `target` does not belong to this file.
+
 #### get_option
 
 Looks up a file-level option by name, or returns `null`.
+
+#### resolve_enum_in_scope
+
+Resolves an enum type name starting from an enclosing message `scope` (innermost outward),
+following protobuf lexical scoping rules.
+
+#### resolve_message_in_scope
+
+Resolves a message type name starting from an enclosing message `scope` (innermost outward),
+following protobuf lexical scoping rules.
+
+#### validate
+
+Validates all messages and enums in this file for duplicate names/numbers, reserved
+range/name collisions, invalid field numbers, and proto3 enum zero-value rules.
 
 ```js
 // A `.proto` `import` declaration.
@@ -943,10 +1689,52 @@ True for `import weak "..."`.
 Imported `.proto` path.
 
 ```js
+// Configuration options for canonical proto3 JSON serialization and deserialization.
++ class JsonOptions {
+    // Emit proto3 default scalar values for implicit-presence fields.
+    + emit_default_values: bool
+    // Emit enum values as numeric integers instead of enum value names.
+    + enums_as_ints: bool
+    // Ignore unknown JSON object fields when decoding.
+    + ignore_unknown_fields: bool
+    // Format output with indentation and newlines.
+    + pretty: bool
+    // Emit original `.proto` field names (e.g., `snake_case`) instead of `lowerCamelCase`.
+    + use_proto_names: bool
+}
+```
+
+### JsonOptions
+
+Configuration options for canonical proto3 JSON serialization and deserialization.
+
+#### emit_default_values
+
+Emit proto3 default scalar values for implicit-presence fields.
+
+#### enums_as_ints
+
+Emit enum values as numeric integers instead of enum value names.
+
+#### ignore_unknown_fields
+
+Ignore unknown JSON object fields when decoding.
+
+#### pretty
+
+Format output with indentation and newlines.
+
+#### use_proto_names
+
+Emit original `.proto` field names (e.g., `snake_case`) instead of `lowerCamelCase`.
+
+```js
 // A parsed `.proto` `message` definition.
 + class MessageDescriptor {
     // Leading documentation comment, if any.
     + doc: String
+    // Nested `extend` blocks.
+    + extensions: Array[ExtendDescriptor]
     // All fields declared in this message (including `oneof` member fields).
     + fields: Array[FieldDescriptor]
     // Unqualified message name.
@@ -974,6 +1762,8 @@ Imported `.proto` path.
     + fn find_message(name: String) ?MessageDescriptor
     // Looks up a message option by name, or returns `null`.
     + fn get_option(name: String) ?String
+    // Validates this message definition and all nested messages and enums.
+    + fn validate(is_proto3: bool (true)) void !Error
 }
 ```
 
@@ -984,6 +1774,10 @@ A parsed `.proto` `message` definition.
 #### doc
 
 Leading documentation comment, if any.
+
+#### extensions
+
+Nested `extend` blocks.
 
 #### fields
 
@@ -1036,6 +1830,10 @@ Finds a nested message by direct or dotted relative `name`, or returns `null`.
 #### get_option
 
 Looks up a message option by name, or returns `null`.
+
+#### validate
+
+Validates this message definition and all nested messages and enums.
 
 ```js
 // A parsed `oneof` group inside a `.proto` `message`.
@@ -1122,23 +1920,39 @@ Raw or unquoted option value representation.
     + depth: uint
     // Maximum allowed submessage nesting depth.
     + max_depth: uint
+    // Maximum allowed decoded elements across repeated/dynamic fields (`0` disables).
+    + max_elements: uint
+    // Maximum allowed byte length for a single length-delimited payload or frame (`0` disables).
+    + max_message_bytes: uint
     // Current byte offset in `source`.
     + pos: uint
     // Source byte view.
     + source: &[u8]
+    // When true, `read_string()` and `read_string_view()` enforce strict UTF-8 validation.
+    + validate_utf8: bool
 
+    // Accounts for one decoded element against `max_elements`, throwing `.length_overflow` when the configured DoS limit is exceeded.
+    + fn count_element() void !Error
+    // Verifies that the decoded wire type `actual` matches `expected`, throwing `.wire_type_mismatch` otherwise.
+    + fn expect_wire_type(actual: WireType, expected: WireType) void !Error
     // Creates a new reader from any byte slice (including stack-local slices).
-    + static fn from_bytes(data: local &[u8], max_depth: uint (MAX_DEPTH)) Reader
+    + static fn from_bytes(data: local &[u8], max_depth: uint (MAX_DEPTH), max_elements: uint (DEFAULT_MAX_ELEMENTS), max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES), validate_utf8: bool (false)) Reader
     // Returns true when all bytes in the current reader slice have been consumed.
     + get is_eof: bool
     // Creates a new zero-copy reader over heap-backed `data`.
-    + static fn new(data: &[u8], max_depth: uint (MAX_DEPTH)) Reader
+    + static fn new(data: &[u8], max_depth: uint (MAX_DEPTH), max_elements: uint (DEFAULT_MAX_ELEMENTS), max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES), validate_utf8: bool (false)) Reader
     // Reads the next `(field_number, wire_type)` tag, or returns `null` at EOF.
     + fn next_tag() ?(u32, WireType) !Error
     // Reads a protobuf `bool` varint.
     + fn read_bool() bool !Error
     // Reads a length-delimited byte slice as a `String`.
     + fn read_bytes() String !Error
+    // Reads a length-delimited byte payload as a zero-copy view into `source`.
+    + fn read_bytes_view() &[u8] !Error
+    // Reads a varint-length-prefixed message frame as a zero-copy byte view, or returns `null` at EOF.
+    + fn read_delimited_bytes() ?&[u8] !Error
+    // Reads a varint-length-prefixed message frame as a bounded `Reader`, or returns `null` at EOF.
+    + fn read_delimited_reader() ?Reader !Error
     // Reads an IEEE-754 64-bit little-endian `double`.
     + fn read_double() f64 !Error
     // Reads a protobuf `enum` value as a 32-bit signed integer.
@@ -1209,6 +2023,8 @@ Raw or unquoted option value representation.
     + fn read_packed_uint64() Array[u64] !Error
     // Appends a packed repeated `uint64` field into `out`.
     + fn read_packed_uint64_into(out: Array[u64]) void !Error
+    // Reads the raw wire payload bytes for a field of wire type `wt` without copying.
+    + fn read_raw_field(wt: WireType) &[u8] !Error
     // Reads a 32-bit little-endian `sfixed32` integer.
     + fn read_sfixed32() i32 !Error
     // Reads a 64-bit little-endian `sfixed64` integer.
@@ -1219,16 +2035,24 @@ Raw or unquoted option value representation.
     + fn read_sint64() i64 !Error
     // Reads a length-delimited UTF-8 `string` field.
     + fn read_string() String !Error
+    // Reads a length-delimited `string` field as a zero-copy byte view.
+    + fn read_string_view() &[u8] !Error
     // Reads a length-delimited submessage and returns a bounded sub-`Reader` with incremented depth.
     + fn read_submessage() Reader !Error
     // Reads a protobuf `uint32` varint.
     + fn read_uint32() u32 !Error
     // Reads a protobuf `uint64` varint.
     + fn read_uint64() u64 !Error
+    // Reads a length-delimited `string` field, always validating UTF-8.
+    + fn read_utf8_string() String !Error
+    // Reads a length-delimited `string` field as a zero-copy view, always validating UTF-8.
+    + fn read_utf8_string_view() &[u8] !Error
     // Reads a base-128 varint up to 64 bits.
     + fn read_varint() u64 !Error
     // Returns the number of unread bytes remaining.
     + get remaining: uint
+    // Rebinds this reader to a new heap-backed slice `data` and resets offset, depth, and element count while preserving configured limits and `validate_utf8`.
+    + fn reset(data: &[u8]) void
     // Skips an unknown field's value according to its `wire_type`.
     + fn skip_field(wire_type: WireType) void !Error
 }
@@ -1246,6 +2070,14 @@ Current submessage nesting depth.
 
 Maximum allowed submessage nesting depth.
 
+#### max_elements
+
+Maximum allowed decoded elements across repeated/dynamic fields (`0` disables).
+
+#### max_message_bytes
+
+Maximum allowed byte length for a single length-delimited payload or frame (`0` disables).
+
 #### pos
 
 Current byte offset in `source`.
@@ -1253,6 +2085,20 @@ Current byte offset in `source`.
 #### source
 
 Source byte view.
+
+#### validate_utf8
+
+When true, `read_string()` and `read_string_view()` enforce strict UTF-8 validation.
+
+#### count_element
+
+Accounts for one decoded element against `max_elements`, throwing `.length_overflow`
+when the configured DoS limit is exceeded.
+
+#### expect_wire_type
+
+Verifies that the decoded wire type `actual` matches `expected`, throwing
+`.wire_type_mismatch` otherwise.
 
 #### from_bytes
 
@@ -1277,6 +2123,18 @@ Reads a protobuf `bool` varint.
 #### read_bytes
 
 Reads a length-delimited byte slice as a `String`.
+
+#### read_bytes_view
+
+Reads a length-delimited byte payload as a zero-copy view into `source`.
+
+#### read_delimited_bytes
+
+Reads a varint-length-prefixed message frame as a zero-copy byte view, or returns `null` at EOF.
+
+#### read_delimited_reader
+
+Reads a varint-length-prefixed message frame as a bounded `Reader`, or returns `null` at EOF.
 
 #### read_double
 
@@ -1418,6 +2276,10 @@ Reads a packed repeated `uint64` field.
 
 Appends a packed repeated `uint64` field into `out`.
 
+#### read_raw_field
+
+Reads the raw wire payload bytes for a field of wire type `wt` without copying.
+
 #### read_sfixed32
 
 Reads a 32-bit little-endian `sfixed32` integer.
@@ -1438,6 +2300,15 @@ Reads a ZigZag-encoded `sint64` varint.
 
 Reads a length-delimited UTF-8 `string` field.
 
+Validates UTF-8 when `this.validate_utf8` is enabled; use `read_utf8_string()` to always
+enforce UTF-8 validation.
+
+#### read_string_view
+
+Reads a length-delimited `string` field as a zero-copy byte view.
+
+Validates UTF-8 when `this.validate_utf8` is enabled.
+
 #### read_submessage
 
 Reads a length-delimited submessage and returns a bounded sub-`Reader` with incremented depth.
@@ -1452,6 +2323,14 @@ Reads a protobuf `uint32` varint.
 
 Reads a protobuf `uint64` varint.
 
+#### read_utf8_string
+
+Reads a length-delimited `string` field, always validating UTF-8.
+
+#### read_utf8_string_view
+
+Reads a length-delimited `string` field as a zero-copy view, always validating UTF-8.
+
 #### read_varint
 
 Reads a base-128 varint up to 64 bits.
@@ -1461,6 +2340,11 @@ Throws `.truncated` on premature EOF and `.varint_overflow` if the varint exceed
 #### remaining
 
 Returns the number of unread bytes remaining.
+
+#### reset
+
+Rebinds this reader to a new heap-backed slice `data` and resets offset, depth, and
+element count while preserving configured limits and `validate_utf8`.
 
 #### skip_field
 
@@ -1541,6 +2425,119 @@ Response message type name.
 True if the response type is marked `stream`.
 
 ```js
+// Multi-file Protocol Buffers schema registry (`FileDescriptorSet`) supporting cross-file import resolution, protobuf lexical type scoping, and built-in Google Well-Known Types.
++ class SchemaRegistry {
+    // Import paths corresponding to `files`.
+    + file_paths: Array[String]
+    // Registered `.proto` files in registration order.
+    + files: Array[FileDescriptor]
+    // Automatically resolve built-in `google/protobuf/*.proto` Well-Known Types when imported.
+    + include_well_known: bool
+
+    // Registers a parsed `FileDescriptor` under `path` and indexes all of its messages and enums.
+    + fn add_file(path: String, file: FileDescriptor) void
+    // Parses `.proto` `source`, registers it under `path`, and returns the `FileDescriptor`.
+    + fn add_source(path: String, source: String) FileDescriptor !Error
+    // Returns the `FileDescriptor` that defines the fully-qualified type `full_name`, or `null`.
+    + fn file_for_type(full_name: String) ?FileDescriptor
+    // Looks up an enum by fully-qualified protobuf name (with or without leading `.`).
+    + fn find_enum(full_name: String) ?EnumDescriptor
+    // Looks up a message by fully-qualified protobuf name (with or without leading `.`).
+    + fn find_message(full_name: String) ?MessageDescriptor
+    // Returns a previously registered `FileDescriptor` by `path`, or `null`.
+    + fn get_file(path: String) ?FileDescriptor
+    // Loads a `.proto` file from disk, resolving all `import` statements across `include_paths` and built-in Well-Known Types.
+    + fn load_file(path: String, include_paths: ?Array[String] (null)) FileDescriptor !Error
+    // Creates a new schema registry.
+    + static fn new(include_well_known: bool (true)) SchemaRegistry
+    // Resolves an enum type name from `from_file` and enclosing message `scope` according to protobuf lexical scoping rules.
+    + fn resolve_enum(type_name: String, from_file: ?FileDescriptor (null), scope: ?Array[String] (null)) ?EnumDescriptor
+    // Resolves an enum type name to its canonical fully-qualified protobuf name (no leading `.`).
+    + fn resolve_enum_full_name(type_name: String, from_file: ?FileDescriptor (null), scope: ?Array[String] (null)) ?String
+    // Resolves a message type name from `from_file` and enclosing message `scope` according to protobuf lexical scoping rules (innermost enclosing message outward, then package scopes outward, then root).
+    + fn resolve_message(type_name: String, from_file: ?FileDescriptor (null), scope: ?Array[String] (null)) ?MessageDescriptor
+    // Resolves a message type name to its canonical fully-qualified protobuf name (no leading `.`).
+    + fn resolve_message_full_name(type_name: String, from_file: ?FileDescriptor (null), scope: ?Array[String] (null)) ?String
+    // Validates all registered files and verifies that every referenced field and map value type resolves to a known scalar, enum, or message type.
+    + fn validate_all() void !Error
+}
+```
+
+### SchemaRegistry
+
+Multi-file Protocol Buffers schema registry (`FileDescriptorSet`) supporting cross-file
+import resolution, protobuf lexical type scoping, and built-in Google Well-Known Types.
+
+#### file_paths
+
+Import paths corresponding to `files`.
+
+#### files
+
+Registered `.proto` files in registration order.
+
+#### include_well_known
+
+Automatically resolve built-in `google/protobuf/*.proto` Well-Known Types when imported.
+
+#### add_file
+
+Registers a parsed `FileDescriptor` under `path` and indexes all of its messages and enums.
+
+#### add_source
+
+Parses `.proto` `source`, registers it under `path`, and returns the `FileDescriptor`.
+
+#### file_for_type
+
+Returns the `FileDescriptor` that defines the fully-qualified type `full_name`, or `null`.
+
+#### find_enum
+
+Looks up an enum by fully-qualified protobuf name (with or without leading `.`).
+
+#### find_message
+
+Looks up a message by fully-qualified protobuf name (with or without leading `.`).
+
+#### get_file
+
+Returns a previously registered `FileDescriptor` by `path`, or `null`.
+
+#### load_file
+
+Loads a `.proto` file from disk, resolving all `import` statements across `include_paths`
+and built-in Well-Known Types.
+
+#### new
+
+Creates a new schema registry.
+
+#### resolve_enum
+
+Resolves an enum type name from `from_file` and enclosing message `scope` according to
+protobuf lexical scoping rules.
+
+#### resolve_enum_full_name
+
+Resolves an enum type name to its canonical fully-qualified protobuf name (no leading `.`).
+
+#### resolve_message
+
+Resolves a message type name from `from_file` and enclosing message `scope` according to
+protobuf lexical scoping rules (innermost enclosing message outward, then package scopes
+outward, then root).
+
+#### resolve_message_full_name
+
+Resolves a message type name to its canonical fully-qualified protobuf name (no leading `.`).
+
+#### validate_all
+
+Validates all registered files and verifies that every referenced field and map value type
+resolves to a known scalar, enum, or message type.
+
+```js
 // A parsed `.proto` `service` definition.
 + class ServiceDescriptor {
     // Leading documentation comment, if any.
@@ -1575,11 +2572,124 @@ Service name.
 Service-level options.
 
 ```js
+// Well-Known Type `google.protobuf.Timestamp`: UTC point in time independent of timezone.
++ class Timestamp is ProtoMessage {
+    // Non-negative fractions of a second at nanosecond resolution (`0 ..= 999_999_999`).
+    + nanos: i32
+    // Seconds of UTC time since Unix epoch `1970-01-01T00:00:00Z`.
+    + seconds: i64
+
+    // Decodes a `Timestamp` from protobuf wire bytes.
+    + static fn decode_proto(data: local &[u8]) Timestamp !Error
+    // Decodes a `Timestamp` from a `Reader`.
+    + static fn decode_proto_reader(r: Reader) Timestamp !Error
+    // Decodes a `Timestamp` from a heap-backed byte slice without copying.
+    + static fn decode_proto_slice(data: &[u8]) Timestamp !Error
+    // Encodes this timestamp into `w`.
+    + fn encode_proto(w: Writer) void
+    // Parses canonical proto3 JSON text into a `Timestamp`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Timestamp !Error
+    // Parses a canonical proto3 JSON `json.Value` (RFC 3339 string) into a `Timestamp`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Timestamp !Error
+    // Parses an RFC 3339 timestamp string into a `Timestamp`.
+    + static fn from_rfc3339(text: String) Timestamp !Error
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Serializes this timestamp as a canonical proto3 JSON string.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this timestamp into its canonical proto3 JSON RFC 3339 string value.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this timestamp into protobuf wire bytes.
+    + fn to_proto_bytes() String
+    // Formats this timestamp as a canonical proto3 RFC 3339 UTC string (e.g., `"2026-01-01T00:00:00Z"`).
+    + fn to_rfc3339() String
+}
+```
+
+### Timestamp
+
+Well-Known Type `google.protobuf.Timestamp`: UTC point in time independent of timezone.
+
+#### nanos
+
+Non-negative fractions of a second at nanosecond resolution (`0 ..= 999_999_999`).
+
+#### seconds
+
+Seconds of UTC time since Unix epoch `1970-01-01T00:00:00Z`.
+
+#### decode_proto
+
+Decodes a `Timestamp` from protobuf wire bytes.
+
+#### decode_proto_reader
+
+Decodes a `Timestamp` from a `Reader`.
+
+#### decode_proto_slice
+
+Decodes a `Timestamp` from a heap-backed byte slice without copying.
+
+#### encode_proto
+
+Encodes this timestamp into `w`.
+
+#### from_json
+
+Parses canonical proto3 JSON text into a `Timestamp`.
+
+#### from_json_value
+
+Parses a canonical proto3 JSON `json.Value` (RFC 3339 string) into a `Timestamp`.
+
+#### from_rfc3339
+
+Parses an RFC 3339 timestamp string into a `Timestamp`.
+
+#### merge_proto_reader
+
+Merges protobuf wire fields from `r`.
+
+#### proto_size
+
+Returns the encoded protobuf wire size in bytes.
+
+#### to_json
+
+Serializes this timestamp as a canonical proto3 JSON string.
+
+#### to_json_value
+
+Converts this timestamp into its canonical proto3 JSON RFC 3339 string value.
+
+#### to_proto_bytes
+
+Encodes this timestamp into protobuf wire bytes.
+
+#### to_rfc3339
+
+Formats this timestamp as a canonical proto3 RFC 3339 UTC string (e.g., `"2026-01-01T00:00:00Z"`).
+
+```js
 // Streaming Protocol Buffers wire-format writer backed by a `ByteBuffer`.
 + class Writer {
     // Underlying output byte buffer.
     + buffer: ByteBuffer
 
+    // Returns a zero-copy byte view of the written bytes without copying or consuming the buffer.
+    + fn as_bytes() &[u8]
+    // Begins a length-prefixed payload (without a field tag) directly in `this.buffer`.
+    + fn begin_delimited() uint
+    // Writes a length-delimited field tag and begins an in-place length-prefixed payload.
+    + fn begin_len_delimited(field: u32) uint
+    // Copies all currently buffered bytes into `out` and returns the byte count copied.
+    + fn copy_to(out: local mut &[u8]) uint !Error
+    // Finalizes a length-prefixed payload started by `begin_delimited(mark)`.
+    + fn end_delimited(len_pos: uint) void
+    // Finalizes a length-delimited field started by `begin_len_delimited(field)`.
+    + fn end_len_delimited(len_pos: uint) void
     // Consumes the buffer and returns the written wire bytes as a `String`.
     + fn into_bytes() String
     // Returns the number of bytes written so far.
@@ -1596,6 +2706,10 @@ Service-level options.
     + fn write_bool(field: u32, v: bool) void
     // Writes a tagged `bytes` field.
     + fn write_bytes(field: u32, v: local &[u8]) void
+    // Writes a varint-length-prefixed `ProtoMessage` frame (zero intermediate allocations).
+    + fn write_delimited(msg: ProtoMessage) void
+    // Writes pre-encoded message bytes with a varint length prefix.
+    + fn write_delimited_bytes(data: local &[u8]) void
     // Writes a tagged `double` field.
     + fn write_double(field: u32, v: f64) void
     // Writes a tagged `enum` field.
@@ -1610,38 +2724,66 @@ Service-level options.
     + fn write_int32(field: u32, v: i32) void
     // Writes a tagged `int64` field.
     + fn write_int64(field: u32, v: i64) void
-    // Writes an embedded message field implementing `ProtoMessage`.
+    // Writes an embedded message field implementing `ProtoMessage` without intermediate allocations.
     + fn write_message(field: u32, msg: ProtoMessage) void
     // Writes pre-encoded bytes as an embedded message field.
     + fn write_message_bytes(field: u32, data: local &[u8]) void
-    // Writes a packed repeated `bool` field. Empty arrays emit nothing.
+    // Writes a packed repeated `bool` field directly without intermediate allocation.
     + fn write_packed_bool(field: u32, values: Array[bool]) void
-    // Writes a packed repeated `double` field. Empty arrays emit nothing.
+    // Writes a packed repeated `bool` slice without intermediate allocation.
+    + fn write_packed_bool_slice(field: u32, values: local &[bool]) void
+    // Writes a packed repeated `double` field directly without intermediate allocation.
     + fn write_packed_double(field: u32, values: Array[f64]) void
+    // Writes a packed repeated `double` slice without intermediate allocation.
+    + fn write_packed_double_slice(field: u32, values: local &[f64]) void
     // Writes a packed repeated `enum` field. Empty arrays emit nothing.
     + fn write_packed_enum(field: u32, values: Array[i32]) void
-    // Writes a packed repeated `fixed32` field. Empty arrays emit nothing.
+    // Writes a packed repeated `enum` slice without intermediate allocation.
+    + fn write_packed_enum_slice(field: u32, values: local &[i32]) void
+    // Writes a packed repeated `fixed32` field directly without intermediate allocation.
     + fn write_packed_fixed32(field: u32, values: Array[u32]) void
-    // Writes a packed repeated `fixed64` field. Empty arrays emit nothing.
+    // Writes a packed repeated `fixed32` slice without intermediate allocation.
+    + fn write_packed_fixed32_slice(field: u32, values: local &[u32]) void
+    // Writes a packed repeated `fixed64` field directly without intermediate allocation.
     + fn write_packed_fixed64(field: u32, values: Array[u64]) void
-    // Writes a packed repeated `float` field. Empty arrays emit nothing.
+    // Writes a packed repeated `fixed64` slice without intermediate allocation.
+    + fn write_packed_fixed64_slice(field: u32, values: local &[u64]) void
+    // Writes a packed repeated `float` field directly without intermediate allocation.
     + fn write_packed_float(field: u32, values: Array[f32]) void
+    // Writes a packed repeated `float` slice without intermediate allocation.
+    + fn write_packed_float_slice(field: u32, values: local &[f32]) void
     // Writes a packed repeated `int32` field. Empty arrays emit nothing.
     + fn write_packed_int32(field: u32, values: Array[i32]) void
+    // Writes a packed repeated `int32` slice without intermediate allocation.
+    + fn write_packed_int32_slice(field: u32, values: local &[i32]) void
     // Writes a packed repeated `int64` field. Empty arrays emit nothing.
     + fn write_packed_int64(field: u32, values: Array[i64]) void
-    // Writes a packed repeated `sfixed32` field. Empty arrays emit nothing.
+    // Writes a packed repeated `int64` slice without intermediate allocation.
+    + fn write_packed_int64_slice(field: u32, values: local &[i64]) void
+    // Writes a packed repeated `sfixed32` field directly without intermediate allocation.
     + fn write_packed_sfixed32(field: u32, values: Array[i32]) void
-    // Writes a packed repeated `sfixed64` field. Empty arrays emit nothing.
+    // Writes a packed repeated `sfixed32` slice without intermediate allocation.
+    + fn write_packed_sfixed32_slice(field: u32, values: local &[i32]) void
+    // Writes a packed repeated `sfixed64` field directly without intermediate allocation.
     + fn write_packed_sfixed64(field: u32, values: Array[i64]) void
+    // Writes a packed repeated `sfixed64` slice without intermediate allocation.
+    + fn write_packed_sfixed64_slice(field: u32, values: local &[i64]) void
     // Writes a packed repeated `sint32` field. Empty arrays emit nothing.
     + fn write_packed_sint32(field: u32, values: Array[i32]) void
+    // Writes a packed repeated `sint32` slice without intermediate allocation.
+    + fn write_packed_sint32_slice(field: u32, values: local &[i32]) void
     // Writes a packed repeated `sint64` field. Empty arrays emit nothing.
     + fn write_packed_sint64(field: u32, values: Array[i64]) void
+    // Writes a packed repeated `sint64` slice without intermediate allocation.
+    + fn write_packed_sint64_slice(field: u32, values: local &[i64]) void
     // Writes a packed repeated `uint32` field. Empty arrays emit nothing.
     + fn write_packed_uint32(field: u32, values: Array[u32]) void
+    // Writes a packed repeated `uint32` slice without intermediate allocation.
+    + fn write_packed_uint32_slice(field: u32, values: local &[u32]) void
     // Writes a packed repeated `uint64` field. Empty arrays emit nothing.
     + fn write_packed_uint64(field: u32, values: Array[u64]) void
+    // Writes a packed repeated `uint64` slice without intermediate allocation.
+    + fn write_packed_uint64_slice(field: u32, values: local &[u64]) void
     // Writes a raw `bool` varint (`0` or `1`).
     + fn write_raw_bool(v: bool) void
     // Writes a length-prefixed byte slice (length varint followed by raw bytes).
@@ -1684,6 +2826,8 @@ Service-level options.
     + fn write_string(field: u32, v: local &[u8]) void
     // Writes a field tag `(field << 3) | wire_type`.
     + fn write_tag(field: u32, wire_type: WireType) void
+    // Writes all currently buffered bytes to `out` and returns the byte count written.
+    + fn write_to(out: Writer) uint !io:IoError
     // Writes a tagged `uint32` field.
     + fn write_uint32(field: u32, v: u32) void
     // Writes a tagged `uint64` field.
@@ -1700,6 +2844,36 @@ Streaming Protocol Buffers wire-format writer backed by a `ByteBuffer`.
 #### buffer
 
 Underlying output byte buffer.
+
+#### as_bytes
+
+Returns a zero-copy byte view of the written bytes without copying or consuming the buffer.
+
+#### begin_delimited
+
+Begins a length-prefixed payload (without a field tag) directly in `this.buffer`.
+
+Pair with `end_delimited(mark)` after writing the payload bytes.
+
+#### begin_len_delimited
+
+Writes a length-delimited field tag and begins an in-place length-prefixed payload.
+
+Pair with `end_len_delimited(mark)` after writing the field's payload directly into `this`.
+
+#### copy_to
+
+Copies all currently buffered bytes into `out` and returns the byte count copied.
+
+Throws `.length_overflow` if `out.length < this.length`.
+
+#### end_delimited
+
+Finalizes a length-prefixed payload started by `begin_delimited(mark)`.
+
+#### end_len_delimited
+
+Finalizes a length-delimited field started by `begin_len_delimited(field)`.
 
 #### into_bytes
 
@@ -1733,6 +2907,14 @@ Writes a tagged `bool` field.
 
 Writes a tagged `bytes` field.
 
+#### write_delimited
+
+Writes a varint-length-prefixed `ProtoMessage` frame (zero intermediate allocations).
+
+#### write_delimited_bytes
+
+Writes pre-encoded message bytes with a varint length prefix.
+
 #### write_double
 
 Writes a tagged `double` field.
@@ -1763,7 +2945,7 @@ Writes a tagged `int64` field.
 
 #### write_message
 
-Writes an embedded message field implementing `ProtoMessage`.
+Writes an embedded message field implementing `ProtoMessage` without intermediate allocations.
 
 #### write_message_bytes
 
@@ -1771,59 +2953,115 @@ Writes pre-encoded bytes as an embedded message field.
 
 #### write_packed_bool
 
-Writes a packed repeated `bool` field. Empty arrays emit nothing.
+Writes a packed repeated `bool` field directly without intermediate allocation.
+
+#### write_packed_bool_slice
+
+Writes a packed repeated `bool` slice without intermediate allocation.
 
 #### write_packed_double
 
-Writes a packed repeated `double` field. Empty arrays emit nothing.
+Writes a packed repeated `double` field directly without intermediate allocation.
+
+#### write_packed_double_slice
+
+Writes a packed repeated `double` slice without intermediate allocation.
 
 #### write_packed_enum
 
 Writes a packed repeated `enum` field. Empty arrays emit nothing.
 
+#### write_packed_enum_slice
+
+Writes a packed repeated `enum` slice without intermediate allocation.
+
 #### write_packed_fixed32
 
-Writes a packed repeated `fixed32` field. Empty arrays emit nothing.
+Writes a packed repeated `fixed32` field directly without intermediate allocation.
+
+#### write_packed_fixed32_slice
+
+Writes a packed repeated `fixed32` slice without intermediate allocation.
 
 #### write_packed_fixed64
 
-Writes a packed repeated `fixed64` field. Empty arrays emit nothing.
+Writes a packed repeated `fixed64` field directly without intermediate allocation.
+
+#### write_packed_fixed64_slice
+
+Writes a packed repeated `fixed64` slice without intermediate allocation.
 
 #### write_packed_float
 
-Writes a packed repeated `float` field. Empty arrays emit nothing.
+Writes a packed repeated `float` field directly without intermediate allocation.
+
+#### write_packed_float_slice
+
+Writes a packed repeated `float` slice without intermediate allocation.
 
 #### write_packed_int32
 
 Writes a packed repeated `int32` field. Empty arrays emit nothing.
 
+#### write_packed_int32_slice
+
+Writes a packed repeated `int32` slice without intermediate allocation.
+
 #### write_packed_int64
 
 Writes a packed repeated `int64` field. Empty arrays emit nothing.
 
+#### write_packed_int64_slice
+
+Writes a packed repeated `int64` slice without intermediate allocation.
+
 #### write_packed_sfixed32
 
-Writes a packed repeated `sfixed32` field. Empty arrays emit nothing.
+Writes a packed repeated `sfixed32` field directly without intermediate allocation.
+
+#### write_packed_sfixed32_slice
+
+Writes a packed repeated `sfixed32` slice without intermediate allocation.
 
 #### write_packed_sfixed64
 
-Writes a packed repeated `sfixed64` field. Empty arrays emit nothing.
+Writes a packed repeated `sfixed64` field directly without intermediate allocation.
+
+#### write_packed_sfixed64_slice
+
+Writes a packed repeated `sfixed64` slice without intermediate allocation.
 
 #### write_packed_sint32
 
 Writes a packed repeated `sint32` field. Empty arrays emit nothing.
 
+#### write_packed_sint32_slice
+
+Writes a packed repeated `sint32` slice without intermediate allocation.
+
 #### write_packed_sint64
 
 Writes a packed repeated `sint64` field. Empty arrays emit nothing.
+
+#### write_packed_sint64_slice
+
+Writes a packed repeated `sint64` slice without intermediate allocation.
 
 #### write_packed_uint32
 
 Writes a packed repeated `uint32` field. Empty arrays emit nothing.
 
+#### write_packed_uint32_slice
+
+Writes a packed repeated `uint32` slice without intermediate allocation.
+
 #### write_packed_uint64
 
 Writes a packed repeated `uint64` field. Empty arrays emit nothing.
+
+#### write_packed_uint64_slice
+
+Writes a packed repeated `uint64` slice without intermediate allocation.
 
 #### write_raw_bool
 
@@ -1908,6 +3146,10 @@ Writes a tagged `string` field.
 #### write_tag
 
 Writes a field tag `(field << 3) | wire_type`.
+
+#### write_to
+
+Writes all currently buffered bytes to `out` and returns the byte count written.
 
 #### write_uint32
 

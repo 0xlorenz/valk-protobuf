@@ -1,0 +1,261 @@
+use valk.fs
+use protobuf
+
+test "Well-Known Types wire encoding, Timestamp RFC 3339, Duration strings, Any, FieldMask" {
+    // Timestamp wire + RFC 3339 round-trip
+    let ts = protobuf.Timestamp.from_rfc3339("2026-03-15T14:30:45.125Z") ! { assert(false) return }
+    assert(ts.nanos == 125000000)
+    assert(ts.to_rfc3339() == "2026-03-15T14:30:45.125Z")
+
+    let ts_tz = protobuf.Timestamp.from_rfc3339("2026-03-15T16:30:45.125+02:00") ! { assert(false) return }
+    assert(ts_tz.seconds == ts.seconds && ts_tz.nanos == ts.nanos)
+
+    let ts_wire = ts.to_proto_bytes()
+    assert(ts_wire.bytes == ts.proto_size())
+    let ts_dec = protobuf.Timestamp.decode_proto_slice(ts_wire) ! { assert(false) return }
+    assert(ts_dec.seconds == ts.seconds && ts_dec.nanos == ts.nanos)
+
+    // Duration wire + string round-trip
+    let dur = protobuf.Duration.from_duration_string("-12.5s") ! { assert(false) return }
+    assert(dur.seconds == -12 && dur.nanos == -500000000)
+    assert(dur.to_duration_string() == "-12.500s")
+    let dur_wire = dur.to_proto_bytes()
+    assert(dur_wire.bytes == dur.proto_size())
+    let dur_dec = protobuf.Duration.decode_proto(dur_wire) ! { assert(false) return }
+    assert(dur_dec.seconds == -12 && dur_dec.nanos == -500000000)
+
+    // Empty
+    let emp = protobuf.Empty {}
+    assert(emp.proto_size() == 0 && emp.to_proto_bytes().bytes == 0)
+    let _ = protobuf.Empty.decode_proto("") ! { assert(false) return }
+
+    // Any pack / unpack
+    let packed = protobuf.Any.pack("type.googleapis.com/google.protobuf.Timestamp", ts)
+    assert(packed.type_name() == "google.protobuf.Timestamp")
+    let any_wire = packed.to_proto_bytes()
+    assert(any_wire.bytes == packed.proto_size())
+    let any_dec = protobuf.Any.decode_proto_slice(any_wire) ! { assert(false) return }
+    let unpacked_ts = protobuf.Timestamp.decode_proto(any_dec.value) ! { assert(false) return }
+    assert(unpacked_ts.seconds == ts.seconds && unpacked_ts.nanos == ts.nanos)
+
+    // FieldMask
+    let fm = protobuf.FieldMask { paths: Array[String]{ "user.name", "user.email" } }
+    let fm_wire = fm.to_proto_bytes()
+    assert(fm_wire.bytes == fm.proto_size())
+    let fm_dec = protobuf.FieldMask.decode_proto(fm_wire) ! { assert(false) return }
+    assert(fm_dec.paths.length == 2 && (fm_dec.paths.get(1) !? "") == "user.email")
+}
+
+test "SchemaRegistry resolves multi-file imports, Well-Known Types, and validates cross-file refs" {
+    let reg = protobuf.SchemaRegistry.new(true)
+
+    let common_proto = "
+syntax = \"proto3\";
+package common.v1;
+
+enum Severity {
+    SEVERITY_UNSPECIFIED = 0;
+    SEVERITY_INFO = 1;
+    SEVERITY_ERROR = 2;
+}
+
+message Metadata {
+    string source = 1;
+}
+"
+    let app_proto = "
+syntax = \"proto3\";
+package app.v1;
+
+import \"common/types.proto\";
+import \"google/protobuf/timestamp.proto\";
+
+message Event {
+    string id = 1;
+    common.v1.Severity severity = 2;
+    common.v1.Metadata meta = 3;
+    google.protobuf.Timestamp created_at = 4;
+}
+"
+    let _ = reg.add_source("common/types.proto", common_proto) ! { assert(false) return }
+    let app_file = reg.add_source("app/event.proto", app_proto) ! { assert(false) return }
+
+    // Validation succeeds across all files + WKT
+    reg.validate_all() ! {
+        println("Unexpected validation error: %{E.message}")
+        assert(false)
+        return
+    }
+
+    // DynamicMessage using SchemaRegistry encodes/decodes imported messages, imported enums, and WKT!
+    let ev_desc = reg.find_message("app.v1.Event") ?! { assert(false) return }
+    let meta_desc = reg.find_message("common.v1.Metadata") ?! { assert(false) return }
+    let ts_desc = reg.find_message("google.protobuf.Timestamp") ?! { assert(false) return }
+
+    let ev = protobuf.DynamicMessage.new(ev_desc, app_file, reg)
+    ev.set_string("id", "ev-1")
+    ev.set_enum("severity", 2)
+
+    let meta = protobuf.DynamicMessage.new(meta_desc, reg.get_file("common/types.proto"), reg)
+    meta.set_string("source", "worker-3")
+    ev.set_message("meta", meta)
+
+    let ts = protobuf.DynamicMessage.new(ts_desc, reg.get_file("google/protobuf/timestamp.proto"), reg)
+    ts.set_int64("seconds", 1700000000)
+    ts.set_int32("nanos", 500000000)
+    ev.set_message("created_at", ts)
+
+    let wire = ev.encode()
+    let dec = protobuf.DynamicMessage.decode_slice(ev_desc, wire, app_file, reg) ! {
+        println("Registry decode error: %{E.message}")
+        assert(false)
+        return
+    }
+    assert(dec.get_string("id") == "ev-1")
+    assert(dec.get_enum("severity") == 2)
+    let dm = dec.get_message("meta") ?! { assert(false) return }
+    assert(dm.get_string("source") == "worker-3")
+    let dts = dec.get_message("created_at") ?! { assert(false) return }
+    assert(dts.get_int64("seconds") == 1700000000 && dts.get_int32("nanos") == 500000000)
+
+    // load_file from disk with include paths
+    let tmp_dir = "tests/tmp/registry_disk"
+    fs.create_dir_all("%{tmp_dir}/inc/common") ! { assert(false) return }
+    fs.write("%{tmp_dir}/inc/common/types.proto", common_proto) ! { assert(false) return }
+    fs.write("%{tmp_dir}/event.proto", app_proto) ! { assert(false) return }
+
+    let disk_reg = protobuf.SchemaRegistry.new(true)
+    let loaded = disk_reg.load_file("%{tmp_dir}/event.proto", Array[String]{ "%{tmp_dir}/inc" }) ! {
+        println("Disk load error: %{E.message}")
+        assert(false)
+        return
+    }
+    assert(loaded.package_name == "app.v1")
+    assert(isset(disk_reg.find_enum("common.v1.Severity")))
+    assert(isset(disk_reg.find_message("google.protobuf.Timestamp")))
+    disk_reg.validate_all() ! { assert(false) return }
+
+    // Unresolved type fails validate_all()
+    let bad_reg = protobuf.SchemaRegistry.new(true)
+    let _ = bad_reg.add_source("bad.proto", "syntax = \"proto3\"; message Bad { NoSuchType x = 1; }") ! { assert(false) return }
+    let caught_unres = false
+    bad_reg.validate_all() ! {
+        assert(E is .unknown_type)
+        caught_unres = true
+    }
+    assert(caught_unres)
+
+    fs.delete_all(tmp_dir) _
+}
+
+test "Canonical proto3 JSON serialization and deserialization on DynamicMessage (including WKTs)" {
+    let reg = protobuf.SchemaRegistry.new(true)
+    let schema = "
+syntax = \"proto3\";
+package jdemo;
+
+import \"google/protobuf/timestamp.proto\";
+import \"google/protobuf/duration.proto\";
+import \"google/protobuf/wrappers.proto\";
+import \"google/protobuf/field_mask.proto\";
+import \"google/protobuf/struct.proto\";
+
+enum State {
+    STATE_UNKNOWN = 0;
+    STATE_READY = 1;
+}
+
+message Record {
+    int64 user_id = 1;
+    uint64 big_count = 2;
+    string display_name = 3;
+    bytes raw_token = 4;
+    State current_state = 5;
+    double ratio = 6;
+    repeated int32 lucky_numbers = 7;
+    map<string, int64> counters = 8;
+    map<bool, string> flags = 9;
+    oneof detail {
+        string note_text = 10;
+        int32 error_code = 11;
+    }
+    google.protobuf.Timestamp created_at = 12;
+    google.protobuf.Duration ttl = 13;
+    google.protobuf.StringValue label = 14;
+    google.protobuf.FieldMask update_mask = 15;
+    google.protobuf.Struct extra = 16;
+}
+"
+    let file = reg.add_source("record.proto", schema) ! { assert(false) return }
+    let rec_desc = reg.find_message("jdemo.Record") ?! { assert(false) return }
+
+    let input_json = "{
+        \"userId\": \"-9007199254740993\",
+        \"big_count\": \"18446744073709551615\",
+        \"displayName\": \"Ada\",
+        \"rawToken\": \"aGVsbG8=\",
+        \"currentState\": \"STATE_READY\",
+        \"ratio\": 1.5,
+        \"luckyNumbers\": [3, 7, 42],
+        \"counters\": {\"hits\": \"100000000000\"},
+        \"flags\": {\"true\": \"yes\"},
+        \"noteText\": \"hello-json\",
+        \"createdAt\": \"2026-06-01T12:00:00Z\",
+        \"ttl\": \"30.5s\",
+        \"label\": \"wrapped-str\",
+        \"updateMask\": \"displayName,createdAt\",
+        \"extra\": {\"nested\": [1, true, \"x\"]}
+    }"
+
+    let msg = protobuf.DynamicMessage.from_json(rec_desc, input_json, file, null, reg) ! {
+        println("JSON decode error: %{E.message}")
+        assert(false)
+        return
+    }
+
+    assert(msg.get_int64("user_id") == -9007199254740993)
+    assert(msg.get_uint64("big_count") == 0xffffffffffffffff)
+    assert(msg.get_string("display_name") == "Ada")
+    assert(msg.get_string("raw_token") == "hello")
+    assert(msg.get_enum("current_state") == 1)
+    assert(msg.get_double("ratio") == 1.5)
+    assert(msg.get_list("lucky_numbers").length == 3)
+    assert(msg.get_string("note_text") == "hello-json")
+
+    let ts = msg.get_message("created_at") ?! { assert(false) return }
+    assert(ts.get_int64("seconds") > 0)
+    let ttl = msg.get_message("ttl") ?! { assert(false) return }
+    assert(ttl.get_int64("seconds") == 30 && ttl.get_int32("nanos") == 500000000)
+    let lbl = msg.get_message("label") ?! { assert(false) return }
+    assert(lbl.get_string("value") == "wrapped-str")
+    let fm = msg.get_message("update_mask") ?! { assert(false) return }
+    assert(fm.get_list("paths").length == 2)
+    assert((fm.get_list("paths").get(0) ! { assert(false) return }).string_value == "display_name")
+
+    // Re-encode to canonical JSON and verify camelCase, stringified 64-bit ints, base64, enum name, WKTs
+    let out_json = msg.to_json()
+    assert(out_json.contains("\"userId\":\"-9007199254740993\""))
+    assert(out_json.contains("\"bigCount\":\"18446744073709551615\""))
+    assert(out_json.contains("\"rawToken\":\"aGVsbG8=\""))
+    assert(out_json.contains("\"currentState\":\"STATE_READY\""))
+    assert(out_json.contains("\"createdAt\":\"2026-06-01T12:00:00Z\""))
+    assert(out_json.contains("\"ttl\":\"30.500s\""))
+    assert(out_json.contains("\"label\":\"wrapped-str\""))
+    assert(out_json.contains("\"updateMask\":\"displayName,createdAt\""))
+
+    // Duplicate oneof fields in JSON must throw .invalid_value
+    let dup_oneof = false
+    protobuf.DynamicMessage.from_json(rec_desc, "{\"noteText\":\"a\",\"errorCode\":1}", file, null, reg) ! {
+        assert(E is .invalid_value)
+        dup_oneof = true
+    }
+    assert(dup_oneof)
+
+    // Unknown field rejected when ignore_unknown_fields = false
+    let strict_err = false
+    protobuf.DynamicMessage.from_json(rec_desc, "{\"nonexistent\":1}", file, protobuf.JsonOptions { ignore_unknown_fields: false }, reg) ! {
+        assert(E is .invalid_value)
+        strict_err = true
+    }
+    assert(strict_err)
+}

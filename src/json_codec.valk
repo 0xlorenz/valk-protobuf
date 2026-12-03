@@ -1,0 +1,672 @@
+use valk.json
+use valk.crypto
+
+/// Configuration options for canonical proto3 JSON serialization and deserialization.
++ class JsonOptions {
+    /// Emit proto3 default scalar values for implicit-presence fields.
+    + emit_default_values: bool (false)
+    /// Emit original `.proto` field names (e.g., `snake_case`) instead of `lowerCamelCase`.
+    + use_proto_names: bool (false)
+    /// Emit enum values as numeric integers instead of enum value names.
+    + enums_as_ints: bool (false)
+    /// Ignore unknown JSON object fields when decoding.
+    + ignore_unknown_fields: bool (true)
+    /// Format output with indentation and newlines.
+    + pretty: bool (false)
+}
+
+/// Converts a `.proto` `snake_case` field name into canonical proto3 `lowerCamelCase`.
++ fn snake_to_camel(name: String) String {
+    let out = ByteBuffer.new(name.bytes)
+    let upper_next = false
+    let i: uint = 0
+    while i < name.bytes {
+        let ch = name.get(i)
+        if ch == '_' {
+            upper_next = true
+        } else {
+            if upper_next && ch >= 'a' && ch <= 'z' {
+                out.write_byte(ch - 32)
+            } else {
+                out.write_byte(ch)
+            }
+            upper_next = false
+        }
+        i += 1
+    }
+    return out.into_string()
+}
+
+/// Converts a `lowerCamelCase` FieldMask path back to `snake_case`.
+fn camel_to_snake_mask(name: String) String {
+    let out = ByteBuffer.new(name.bytes + 4)
+    let i: uint = 0
+    while i < name.bytes {
+        let ch = name.get(i)
+        if ch >= 'A' && ch <= 'Z' {
+            out.write_byte('_')
+            out.write_byte(ch + 32)
+        } else {
+            out.write_byte(ch)
+        }
+        i += 1
+    }
+    return out.into_string()
+}
+
+/// Encodes raw bytes as standard padded base64 for proto3 JSON `bytes` fields.
++ fn json_encode_bytes(data: local &[u8]) String {
+    return crypto.base64_encode(data)
+}
+
+/// Decodes standard or URL-safe base64 (`+`/`/` or `-`/`_`, optional padding) into raw bytes.
++ fn json_decode_bytes(text: String) String !Error {
+    if text.bytes == 0 : return ""
+    // Normalize URL-safe base64 characters if present
+    let needs_norm = false
+    let i: uint = 0
+    while i < text.bytes {
+        let c = text.get(i)
+        if c == '-' || c == '_' {
+            needs_norm = true
+            break
+        }
+        i += 1
+    }
+    let src = text
+    if needs_norm {
+        let buf = ByteBuffer.new(text.bytes)
+        let j: uint = 0
+        while j < text.bytes {
+            let c = text.get(j)
+            if c == '-' : buf.write_byte('+')
+            else if c == '_' : buf.write_byte('/')
+            else : buf.write_byte(c)
+            j += 1
+        }
+        src = buf.into_string()
+    }
+    return crypto.base64_decode(src) ! throw .invalid_value("Invalid base64 bytes in JSON", 0)
+}
+
+/// Formats a signed 64-bit integer as a proto3 JSON string value.
++ fn json_value_from_i64(v: i64) json.Value {
+    let buf = ByteBuffer.new(24)
+    if v < 0 {
+        buf.write_byte('-')
+        let mag: u64 = (0 - (v + 1)).to(u64) + 1
+        buf.write_uint_ascii(mag.to(uint))
+    } else {
+        buf.write_uint_ascii(v.to(uint))
+    }
+    return buf.into_string()
+}
+
+/// Formats an unsigned 64-bit integer as a proto3 JSON string value.
++ fn json_value_from_u64(v: u64) json.Value {
+    let buf = ByteBuffer.new(24)
+    buf.write_uint_ascii(v.to(uint))
+    return buf.into_string()
+}
+
+/// Formats an IEEE-754 `f32` for proto3 JSON (handling `NaN`, `Infinity`, `-Infinity`).
++ fn json_value_from_f32(v: f32) json.Value {
+    let bits = f32_to_bits(v)
+    let exp = (bits >> 23) & 0xff
+    let mant = bits & 0x7fffff
+    if exp == 0xff {
+        if mant != 0 : return "NaN"
+        return (bits & 0x80000000) != 0 ? "-Infinity" : "Infinity"
+    }
+    return v.to(float)
+}
+
+/// Formats an IEEE-754 `f64` for proto3 JSON (handling `NaN`, `Infinity`, `-Infinity`).
++ fn json_value_from_f64(v: f64) json.Value {
+    let bits = f64_to_bits(v)
+    let exp = (bits >> 52) & 0x7ff
+    let mant = bits & 0xfffffffffffff
+    if exp == 0x7ff {
+        if mant != 0 : return "NaN"
+        return (bits & 0x8000000000000000) != 0 ? "-Infinity" : "Infinity"
+    }
+    return v.to(float)
+}
+
+fn parse_signed_dec_i64(text: String) i64 !Error {
+    let s = text.trim()
+    if s.bytes == 0 : throw .invalid_value("Empty integer string in JSON", 0)
+    let neg = false
+    let i: uint = 0
+    if s.get(0) == '-' {
+        neg = true
+        i = 1
+    } else if s.get(0) == '+' {
+        i = 1
+    }
+    if i >= s.bytes : throw .invalid_value("Invalid integer string '%{text}' in JSON", 0)
+    let max_mag: u64 = neg ? 9223372036854775808 : 9223372036854775807
+    let acc: u64 = 0
+    while i < s.bytes {
+        let ch = s.get(i)
+        if ch < '0' || ch > '9' {
+            throw .invalid_value("Invalid integer string '%{text}' in JSON", i)
+        }
+        let d = (ch - '0').to(u64)
+        if acc > (max_mag - d) / 10 {
+            throw .invalid_value("Integer '%{text}' out of int64 range", i)
+        }
+        acc = acc * 10 + d
+        i += 1
+    }
+    if neg {
+        if acc == 9223372036854775808 : return -9223372036854775807 - 1
+        return -(acc.to(i64))
+    }
+    return acc.to(i64)
+}
+
+fn parse_unsigned_dec_u64(text: String) u64 !Error {
+    let s = text.trim()
+    if s.bytes == 0 : throw .invalid_value("Empty unsigned integer string in JSON", 0)
+    let i: uint = 0
+    if s.get(0) == '+' : i = 1
+    if i >= s.bytes : throw .invalid_value("Invalid uint64 string '%{text}' in JSON", 0)
+    let max_u64: u64 = 0xffffffffffffffff
+    let acc: u64 = 0
+    while i < s.bytes {
+        let ch = s.get(i)
+        if ch < '0' || ch > '9' {
+            throw .invalid_value("Invalid uint64 string '%{text}' in JSON", i)
+        }
+        let d = (ch - '0').to(u64)
+        if acc > (max_u64 - d) / 10 {
+            throw .invalid_value("Integer '%{text}' out of uint64 range", i)
+        }
+        acc = acc * 10 + d
+        i += 1
+    }
+    return acc
+}
+
+/// Parses a proto3 JSON value (number or string) into `i32`.
++ fn json_parse_i32(val: json.Value) i32 !Error {
+    let v = json_parse_i64(val) !>
+    if v < -2147483648 || v > 2147483647 {
+        throw .invalid_value("Value %{v} out of int32 range", 0)
+    }
+    return v.to(i32)
+}
+
+/// Parses a proto3 JSON value (number or string) into `u32`.
++ fn json_parse_u32(val: json.Value) u32 !Error {
+    let v = json_parse_u64(val) !>
+    if v > 4294967295 {
+        throw .invalid_value("Value %{v} out of uint32 range", 0)
+    }
+    return v.to(u32)
+}
+
+/// Parses a proto3 JSON value (string or number) into `i64`.
++ fn json_parse_i64(val: json.Value) i64 !Error {
+    match val {
+        int as n => return n.to(i64)
+        float as f => {
+            let n = val.int_value() ! throw .invalid_value("Expected integer value in JSON, got non-integral float %{f}", 0)
+            return n.to(i64)
+        }
+        String as s => return parse_signed_dec_i64(s) !>
+        default => throw .invalid_value("Expected integer or string in JSON", 0)
+    }
+}
+
+/// Parses a proto3 JSON value (string or number) into `u64`.
++ fn json_parse_u64(val: json.Value) u64 !Error {
+    match val {
+        int as n => {
+            if n < 0 : throw .invalid_value("Negative integer for unsigned protobuf field", 0)
+            return n.to(u64)
+        }
+        float as f => {
+            let n = val.int_value() ! throw .invalid_value("Expected unsigned integer in JSON, got %{f}", 0)
+            if n < 0 : throw .invalid_value("Negative integer for unsigned protobuf field", 0)
+            return n.to(u64)
+        }
+        String as s => return parse_unsigned_dec_u64(s) !>
+        default => throw .invalid_value("Expected unsigned integer or string in JSON", 0)
+    }
+}
+
+/// Parses a proto3 JSON value into `f32` (supporting `"NaN"`, `"Infinity"`, `"-Infinity"`).
++ fn json_parse_f32(val: json.Value) f32 !Error {
+    match val {
+        float as f => return f.to(f32)
+        int as n => return n.to(f32)
+        String as s => {
+            if s == "NaN" : return f32_from_bits(0x7fc00000)
+            if s == "Infinity" : return f32_from_bits(0x7f800000)
+            if s == "-Infinity" : return f32_from_bits(0xff800000)
+            let parsed = json.decode(s) ! throw .invalid_value("Invalid float string '%{s}' in JSON", 0)
+            let fv = parsed.float_value() ! throw .invalid_value("Invalid float string '%{s}' in JSON", 0)
+            return fv.to(f32)
+        }
+        default => throw .invalid_value("Expected float in JSON", 0)
+    }
+}
+
+/// Parses a proto3 JSON value into `f64` (supporting `"NaN"`, `"Infinity"`, `"-Infinity"`).
++ fn json_parse_f64(val: json.Value) f64 !Error {
+    match val {
+        float as f => return f.to(f64)
+        int as n => return n.to(f64)
+        String as s => {
+            if s == "NaN" : return f64_from_bits(0x7ff8000000000000)
+            if s == "Infinity" : return f64_from_bits(0x7ff0000000000000)
+            if s == "-Infinity" : return f64_from_bits(0xfff0000000000000)
+            let parsed = json.decode(s) ! throw .invalid_value("Invalid double string '%{s}' in JSON", 0)
+            let fv = parsed.float_value() ! throw .invalid_value("Invalid double string '%{s}' in JSON", 0)
+            return fv.to(f64)
+        }
+        default => throw .invalid_value("Expected double in JSON", 0)
+    }
+}
+
+/// Parses a proto3 JSON boolean value.
++ fn json_parse_bool(val: json.Value) bool !Error {
+    return val.bool_value() ! throw .invalid_value("Expected boolean in JSON", 0)
+}
+
+/// Parses a proto3 JSON map key string (`"true"` or `"false"`) into `bool`.
++ fn json_parse_bool_key(k: String) bool !Error {
+    if k == "true" : return true
+    if k == "false" : return false
+    throw .invalid_value("Invalid bool map key '%{k}' in JSON", 0)
+}
+
+/// Parses a proto3 JSON string value.
++ fn json_parse_string(val: json.Value) String !Error {
+    return val.string_value() ! throw .invalid_value("Expected string in JSON", 0)
+}
+
+// --- DynamicMessage canonical proto3 JSON encoding ---
+
+fn dynamic_to_json(msg: DynamicMessage, options: ?JsonOptions (null)) String {
+    let opts = options ?? JsonOptions {}
+    let jval = dynamic_to_json_value(msg, opts)
+    return json.encode(jval, opts.pretty)
+}
+
+fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) json.Value {
+    let full = msg.full_message_name()
+
+    // Special Well-Known Types canonical JSON mappings
+    if full == "google.protobuf.Timestamp" {
+        return format_timestamp_rfc3339(msg.get_int64("seconds"), msg.get_int32("nanos"))
+    }
+    if full == "google.protobuf.Duration" {
+        return format_duration_string(msg.get_int64("seconds"), msg.get_int32("nanos"))
+    }
+    if full == "google.protobuf.FieldMask" {
+        let paths = msg.get_list("paths")
+        let out = Array[String]{}
+        each paths as p : out.append(snake_to_camel(p.string_value))
+        return out.join(",")
+    }
+    if full == "google.protobuf.DoubleValue" : return json_value_from_f64(msg.get_double("value"))
+    if full == "google.protobuf.FloatValue" : return json_value_from_f32(msg.get_float("value"))
+    if full == "google.protobuf.Int64Value" : return json_value_from_i64(msg.get_int64("value"))
+    if full == "google.protobuf.UInt64Value" : return json_value_from_u64(msg.get_uint64("value"))
+    if full == "google.protobuf.Int32Value" : return msg.get_int32("value").to(int)
+    if full == "google.protobuf.UInt32Value" : return msg.get_uint32("value").to(int)
+    if full == "google.protobuf.BoolValue" : return msg.get_bool("value")
+    if full == "google.protobuf.StringValue" : return msg.get_string("value")
+    if full == "google.protobuf.BytesValue" : return json_encode_bytes(msg.get_string("value"))
+    if full == "google.protobuf.Value" : return wkt_value_to_json(msg, opts)
+    if full == "google.protobuf.ListValue" : return wkt_list_value_to_json(msg, opts)
+    if full == "google.protobuf.Struct" : return wkt_struct_to_json(msg, opts)
+
+    let obj = Map[json.Value]{}
+    each msg.descriptor.fields as field {
+        let jname = opts.use_proto_names ? field.name : snake_to_camel(field.name)
+        let val = msg.get(field.name)
+
+        if field.is_map {
+            if !isset(val) || val.map_value.length == 0 {
+                if opts.emit_default_values : obj.set(jname, Map[json.Value]{})
+                continue
+            }
+            let mobj = Map[json.Value]{}
+            each val.map_value as entry {
+                let kstr = dynamic_map_key_to_string(field.map_key_type, entry.key)
+                let vjson = dynamic_single_to_json(msg, field.map_value_type, entry.value, opts)
+                mobj.set(kstr, vjson)
+            }
+            obj.set(jname, mobj)
+            continue
+        }
+
+        if field.is_repeated {
+            if !isset(val) || val.list_value.length == 0 {
+                if opts.emit_default_values : obj.set(jname, Array[json.Value]{})
+                continue
+            }
+            let arr = Array[json.Value]{}
+            each val.list_value as item {
+                arr.append(dynamic_single_to_json(msg, field.type_name, item, opts))
+            }
+            obj.set(jname, arr)
+            continue
+        }
+
+        if !isset(val) {
+            if opts.emit_default_values && !field.is_optional && !field.is_oneof && (is_scalar_type(field.type_name) || msg.is_enum_type(field.type_name)) {
+                let def = default_dynamic_value(field.type_name)
+                obj.set(jname, dynamic_single_to_json(msg, field.type_name, def, opts))
+            }
+            continue
+        }
+
+        let explicit = field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
+        if !explicit && !opts.emit_default_values && val.is_zero_value() : continue
+
+        obj.set(jname, dynamic_single_to_json(msg, field.type_name, val, opts))
+    }
+    return obj
+}
+
+fn wkt_value_to_json(msg: DynamicMessage, opts: JsonOptions) json.Value {
+    if msg.has("null_value") : return null
+    if msg.has("number_value") : return json_value_from_f64(msg.get_double("number_value"))
+    if msg.has("string_value") : return msg.get_string("string_value")
+    if msg.has("bool_value") : return msg.get_bool("bool_value")
+    let st = msg.get_message("struct_value")
+    if isset(st) : return wkt_struct_to_json(st, opts)
+    let lv = msg.get_message("list_value")
+    if isset(lv) : return wkt_list_value_to_json(lv, opts)
+    return null
+}
+
+fn wkt_list_value_to_json(msg: DynamicMessage, opts: JsonOptions) json.Value {
+    let arr = Array[json.Value]{}
+    each msg.get_list("values") as item {
+        let sub = item.message_value
+        if isset(sub) : arr.append(wkt_value_to_json(sub, opts))
+    }
+    return arr
+}
+
+fn wkt_struct_to_json(msg: DynamicMessage, opts: JsonOptions) json.Value {
+    let obj = Map[json.Value]{}
+    each msg.get_map("fields") as entry {
+        let sub = entry.value.message_value
+        if isset(sub) : obj.set(entry.key.string_value, wkt_value_to_json(sub, opts))
+    }
+    return obj
+}
+
+fn dynamic_map_key_to_string(key_type: String, key: DynamicValue) String {
+    match key_type {
+        "string" => return key.string_value
+        "bool" => return key.bool_value ? "true" : "false"
+        "int32", "sint32", "sfixed32" => return "%{key.int32_value}"
+        "uint32", "fixed32" => return "%{key.uint32_value}"
+        "int64", "sint64", "sfixed64" => return json_value_from_i64(key.int64_value).string
+        "uint64", "fixed64" => return json_value_from_u64(key.uint64_value).string
+        default => return key.string_value
+    }
+}
+
+fn dynamic_single_to_json(msg: DynamicMessage, type_name: String, val: DynamicValue, opts: JsonOptions) json.Value {
+    match type_name {
+        "int32", "sint32", "sfixed32" => return val.int32_value.to(int)
+        "uint32", "fixed32" => return val.uint32_value.to(int)
+        "int64", "sint64", "sfixed64" => return json_value_from_i64(val.int64_value)
+        "uint64", "fixed64" => return json_value_from_u64(val.uint64_value)
+        "float" => return json_value_from_f32(val.float_value)
+        "double" => return json_value_from_f64(val.double_value)
+        "bool" => return val.bool_value
+        "string" => return val.string_value
+        "bytes" => return json_encode_bytes(val.string_value)
+        default => {
+            if val.kind == DynamicKind.message_val {
+                let sub = val.message_value
+                if isset(sub) : return dynamic_to_json_value(sub, opts)
+                return null
+            }
+            if !opts.enums_as_ints {
+                let edesc = msg.resolve_enum(type_name)
+                if isset(edesc) {
+                    let ev = edesc.value_by_number(val.int32_value)
+                    if isset(ev) : return ev.name
+                }
+            }
+            return val.int32_value.to(int)
+        }
+    }
+}
+
+// --- DynamicMessage canonical proto3 JSON decoding ---
+
+fn dynamic_from_json(
+    descriptor: MessageDescriptor,
+    json_text: String,
+    file: ?FileDescriptor (null),
+    options: ?JsonOptions (null),
+    registry: ?SchemaRegistry (null)
+) DynamicMessage !Error {
+    let val = json.decode(json_text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+    return dynamic_from_json_value(descriptor, val, file, options, registry) !>
+}
+
+fn dynamic_from_json_value(
+    descriptor: MessageDescriptor,
+    val: json.Value,
+    file: ?FileDescriptor (null),
+    options: ?JsonOptions (null),
+    registry: ?SchemaRegistry (null)
+) DynamicMessage !Error {
+    let opts = options ?? JsonOptions {}
+    let msg = DynamicMessage.new(descriptor, file, registry)
+    let full = msg.full_message_name()
+
+    // Special Well-Known Types canonical JSON decoding
+    if full == "google.protobuf.Timestamp" {
+        let s = json_parse_string(val) !>
+        let sec, nanos = parse_timestamp_rfc3339(s) !>
+        if sec != 0 : msg.set_int64("seconds", sec)
+        if nanos != 0 : msg.set_int32("nanos", nanos)
+        return msg
+    }
+    if full == "google.protobuf.Duration" {
+        let s = json_parse_string(val) !>
+        let sec, nanos = parse_duration_string(s) !>
+        if sec != 0 : msg.set_int64("seconds", sec)
+        if nanos != 0 : msg.set_int32("nanos", nanos)
+        return msg
+    }
+    if full == "google.protobuf.FieldMask" {
+        let s = json_parse_string(val) !>
+        if s.bytes > 0 {
+            let parts = s.split(",")
+            let items = Array[DynamicValue]{}
+            each parts as p : items.append(DynamicValue.from_string(camel_to_snake_mask(p)))
+            msg.set_list("paths", items)
+        }
+        return msg
+    }
+    if full == "google.protobuf.DoubleValue" { msg.set_double("value", json_parse_f64(val) !>) ; return msg }
+    if full == "google.protobuf.FloatValue" { msg.set_float("value", json_parse_f32(val) !>) ; return msg }
+    if full == "google.protobuf.Int64Value" { msg.set_int64("value", json_parse_i64(val) !>) ; return msg }
+    if full == "google.protobuf.UInt64Value" { msg.set_uint64("value", json_parse_u64(val) !>) ; return msg }
+    if full == "google.protobuf.Int32Value" { msg.set_int32("value", json_parse_i32(val) !>) ; return msg }
+    if full == "google.protobuf.UInt32Value" { msg.set_uint32("value", json_parse_u32(val) !>) ; return msg }
+    if full == "google.protobuf.BoolValue" { msg.set_bool("value", json_parse_bool(val) !>) ; return msg }
+    if full == "google.protobuf.StringValue" { msg.set_string("value", json_parse_string(val) !>) ; return msg }
+    if full == "google.protobuf.BytesValue" { msg.set_bytes("value", json_decode_bytes(json_parse_string(val) !>) !>) ; return msg }
+    if full == "google.protobuf.Value" : return wkt_value_from_json(msg, val, opts) !>
+    if full == "google.protobuf.ListValue" : return wkt_list_value_from_json(msg, val, opts) !>
+    if full == "google.protobuf.Struct" : return wkt_struct_from_json(msg, val, opts) !>
+
+    let obj = val.object_value() ! throw .invalid_value("Expected JSON object for message '%{descriptor.name}'", 0)
+
+    // Build lookup by both lowerCamelCase and original proto snake_case name
+    let by_name = Map[FieldDescriptor]{}
+    each descriptor.fields as f {
+        by_name.set(f.name, f)
+        by_name.set(snake_to_camel(f.name), f)
+    }
+
+    let seen_oneofs = Map[String]{}
+    each obj as jv, k {
+        let field = by_name.get(k) ! {
+            if !opts.ignore_unknown_fields {
+                throw .invalid_value("Unknown JSON field '%{k}' for message '%{descriptor.name}'", 0)
+            }
+            continue
+        }
+        if jv.is_null {
+            // In proto3 JSON, null means field is unset (except for google.protobuf.Value which handles null above)
+            if !field.is_repeated && !field.is_map {
+                let sub_desc, sub_file = msg.resolve_message_with_file(field.type_name)
+                if isset(sub_desc) {
+                    let probe = DynamicMessage.new(sub_desc, sub_file, registry)
+                    if probe.full_message_name() == "google.protobuf.Value" {
+                        let wv = wkt_value_from_json(probe, jv, opts) !>
+                        msg.set(field.name, DynamicValue.from_message(wv))
+                    }
+                }
+            }
+            continue
+        }
+
+        if field.is_oneof {
+            let prev = seen_oneofs.get(field.oneof_name) !? ""
+            if prev.bytes > 0 && prev != field.name {
+                throw .invalid_value("Multiple fields set for oneof '%{field.oneof_name}' in JSON", 0)
+            }
+            seen_oneofs.set(field.oneof_name, field.name)
+        }
+
+        if field.is_map {
+            let mobj = jv.object_value() ! throw .invalid_value("Expected JSON object for map field '%{field.name}'", 0)
+            each mobj as mv_json, mk_str {
+                let dk = parse_map_key_from_string(field.map_key_type, mk_str) !>
+                let dv = dynamic_single_from_json(msg, field.map_value_type, mv_json, opts) !>
+                msg.set_map_entry(field.name, dk, dv)
+            }
+            continue
+        }
+
+        if field.is_repeated {
+            let arr = jv.array_value() ! throw .invalid_value("Expected JSON array for repeated field '%{field.name}'", 0)
+            let items = Array[DynamicValue]{}
+            each arr as item_json {
+                items.append(dynamic_single_from_json(msg, field.type_name, item_json, opts) !>)
+            }
+            msg.set_list(field.name, items)
+            continue
+        }
+
+        let decoded = dynamic_single_from_json(msg, field.type_name, jv, opts) !>
+        msg.set(field.name, decoded)
+    }
+
+    return msg
+}
+
+fn wkt_value_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) DynamicMessage !Error {
+    match val {
+        null => msg.set_enum("null_value", 0)
+        bool as b => msg.set_bool("bool_value", b)
+        int as n => msg.set_double("number_value", n.to(f64))
+        float as f => msg.set_double("number_value", f.to(f64))
+        String as s => msg.set_string("string_value", s)
+        Array[json.Value] as _ => {
+            let ld, lf = msg.resolve_message_with_file("ListValue")
+            let ldesc = ld ?! throw .unknown_type("Missing google.protobuf.ListValue descriptor", 0)
+            let lv = wkt_list_value_from_json(DynamicMessage.new(ldesc, lf, msg.registry), val, opts) !>
+            msg.set_message("list_value", lv)
+        }
+        Map[json.Value] as _ => {
+            let sd, sf = msg.resolve_message_with_file("Struct")
+            let sdesc = sd ?! throw .unknown_type("Missing google.protobuf.Struct descriptor", 0)
+            let sv = wkt_struct_from_json(DynamicMessage.new(sdesc, sf, msg.registry), val, opts) !>
+            msg.set_message("struct_value", sv)
+        }
+    }
+    return msg
+}
+
+fn wkt_list_value_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) DynamicMessage !Error {
+    let arr = val.array_value() ! throw .invalid_value("Expected JSON array for google.protobuf.ListValue", 0)
+    let vd, vf = msg.resolve_message_with_file("Value")
+    let vdesc = vd ?! throw .unknown_type("Missing google.protobuf.Value descriptor", 0)
+    let items = Array[DynamicValue]{}
+    each arr as item {
+        let vm = wkt_value_from_json(DynamicMessage.new(vdesc, vf, msg.registry), item, opts) !>
+        items.append(DynamicValue.from_message(vm))
+    }
+    msg.set_list("values", items)
+    return msg
+}
+
+fn wkt_struct_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) DynamicMessage !Error {
+    let obj = val.object_value() ! throw .invalid_value("Expected JSON object for google.protobuf.Struct", 0)
+    let vd, vf = msg.resolve_message_with_file("Value")
+    let vdesc = vd ?! throw .unknown_type("Missing google.protobuf.Value descriptor", 0)
+    each obj as v, k {
+        let vm = wkt_value_from_json(DynamicMessage.new(vdesc, vf, msg.registry), v, opts) !>
+        msg.set_map_entry("fields", DynamicValue.from_string(k), DynamicValue.from_message(vm))
+    }
+    return msg
+}
+
+fn parse_map_key_from_string(key_type: String, k: String) DynamicValue !Error {
+    match key_type {
+        "string" => return DynamicValue.from_string(k)
+        "bool" => {
+            if k == "true" : return DynamicValue.from_bool(true)
+            if k == "false" : return DynamicValue.from_bool(false)
+            throw .invalid_value("Invalid bool map key '%{k}' in JSON", 0)
+        }
+        "int32", "sint32", "sfixed32" => return DynamicValue.from_int32(json_parse_i32(k) !>)
+        "uint32", "fixed32" => return DynamicValue.from_uint32(json_parse_u32(k) !>)
+        "int64", "sint64", "sfixed64" => return DynamicValue.from_int64(json_parse_i64(k) !>)
+        "uint64", "fixed64" => return DynamicValue.from_uint64(json_parse_u64(k) !>)
+        default => throw .invalid_value("Unsupported map key type '%{key_type}'", 0)
+    }
+}
+
+fn dynamic_single_from_json(msg: DynamicMessage, type_name: String, val: json.Value, opts: JsonOptions) DynamicValue !Error {
+    match type_name {
+        "int32", "sint32", "sfixed32" => return DynamicValue.from_int32(json_parse_i32(val) !>)
+        "int64", "sint64", "sfixed64" => return DynamicValue.from_int64(json_parse_i64(val) !>)
+        "uint32", "fixed32" => return DynamicValue.from_uint32(json_parse_u32(val) !>)
+        "uint64", "fixed64" => return DynamicValue.from_uint64(json_parse_u64(val) !>)
+        "float" => return DynamicValue.from_float(json_parse_f32(val) !>)
+        "double" => return DynamicValue.from_double(json_parse_f64(val) !>)
+        "bool" => return DynamicValue.from_bool(json_parse_bool(val) !>)
+        "string" => return DynamicValue.from_string(json_parse_string(val) !>)
+        "bytes" => return DynamicValue.from_bytes(json_decode_bytes(json_parse_string(val) !>) !>)
+        default => {
+            let sub_desc, sub_file = msg.resolve_message_with_file(type_name)
+            if isset(sub_desc) {
+                let sub_msg = dynamic_from_json_value(sub_desc, val, sub_file, opts, msg.registry) !>
+                return DynamicValue.from_message(sub_msg)
+            }
+            let edesc = msg.resolve_enum(type_name)
+            if isset(edesc) {
+                match val {
+                    String as s => {
+                        let ev = edesc.value_by_name(s)
+                        if isset(ev) : return DynamicValue.from_enum(ev.number)
+                        throw .invalid_value("Unknown enum value '%{s}' for enum '%{edesc.name}'", 0)
+                    }
+                    int as n => return DynamicValue.from_enum(n.to(i32))
+                    default => throw .invalid_value("Expected enum name or integer for '%{edesc.name}'", 0)
+                }
+            }
+            throw .unknown_type("Unknown protobuf type '%{type_name}'", 0)
+        }
+    }
+}

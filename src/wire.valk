@@ -1,3 +1,6 @@
+use valk.io
+use valk.mem
+
 /// Maximum valid protobuf field number (`2^29 - 1`).
 + value MAX_FIELD_NUMBER (536870911)
 
@@ -37,6 +40,70 @@
             throw .invalid_wire_type("Invalid protobuf wire type: %{v}", offset)
         }
     }
+}
+
+/// Returns the encoded byte length of an unsigned 64-bit base-128 varint (`1 ..= 10`).
++ fn varint_size(v: u64) uint $inline {
+    if v < (1 << 7) : return 1
+    if v < (1 << 14) : return 2
+    if v < (1 << 21) : return 3
+    if v < (1 << 28) : return 4
+    if v < (1 << 35) : return 5
+    if v < (1 << 42) : return 6
+    if v < (1 << 49) : return 7
+    if v < (1 << 56) : return 8
+    if v < (1 << 63) : return 9
+    return 10
+}
+
+/// Returns the encoded byte length of a field tag for `field`.
++ fn tag_size(field: u32) uint $inline {
+    return varint_size((field.to(u64) << 3))
+}
+
+/// Returns the encoded varint byte length of a protobuf `int32` value (negative values use 10 bytes).
++ fn int32_size(v: i32) uint $inline {
+    return varint_size(v.to(i64).to(u64))
+}
+
+/// Returns the encoded varint byte length of a protobuf `int64` value.
++ fn int64_size(v: i64) uint $inline {
+    return varint_size(v.to(u64))
+}
+
+/// Returns the encoded varint byte length of a protobuf `uint32` value.
++ fn uint32_size(v: u32) uint $inline {
+    return varint_size(v.to(u64))
+}
+
+/// Returns the encoded varint byte length of a protobuf `uint64` value.
++ fn uint64_size(v: u64) uint $inline {
+    return varint_size(v)
+}
+
+/// Returns the encoded varint byte length of a ZigZag `sint32` value.
++ fn sint32_size(v: i32) uint $inline {
+    return varint_size(zigzag_encode32(v).to(u64))
+}
+
+/// Returns the encoded varint byte length of a ZigZag `sint64` value.
++ fn sint64_size(v: i64) uint $inline {
+    return varint_size(zigzag_encode64(v))
+}
+
+/// Returns the encoded varint byte length of a protobuf `enum` value.
++ fn enum_size(v: i32) uint $inline {
+    return varint_size(v.to(i64).to(u64))
+}
+
+/// Returns the byte length of a length-prefixed payload (length varint + `len` bytes).
++ fn len_delimited_size(len: uint) uint $inline {
+    return varint_size(len.to(u64)) + len
+}
+
+/// Returns the encoded byte length of a tagged length-delimited field (`tag + length_varint + len`).
++ fn bytes_field_size(field: u32, len: uint) uint $inline {
+    return tag_size(field) + varint_size(len.to(u64)) + len
 }
 
 /// ZigZag-encodes a signed 32-bit integer (`sint32`) into an unsigned 32-bit integer.
@@ -81,4 +148,163 @@
 /// Reinterprets a raw 64-bit unsigned bit pattern as an IEEE-754 `f64`.
 + fn f64_from_bits(bits: u64) f64 $inline {
     return @ptrv(&bits, f64)
+}
+
+/// Returns true if `data` contains strictly valid UTF-8 (RFC 3629: rejects overlong encodings,
+/// UTF-16 surrogates U+D800..U+DFFF, and code points above U+10FFFF).
++ fn is_valid_utf8(data: local &[u8]) bool {
+    let len = data.length
+    let i: uint = 0
+    while i < len {
+        let b0 = data[i]
+        if b0 < 0x80 {
+            i += 1
+            continue
+        }
+        if b0 >= 0xc2 && b0 <= 0xdf {
+            if i + 1 >= len : return false
+            if (data[i + 1] & 0xc0) != 0x80 : return false
+            i += 2
+            continue
+        }
+        if b0 == 0xe0 {
+            if i + 2 >= len : return false
+            let b1 = data[i + 1]
+            let b2 = data[i + 2]
+            if b1 < 0xa0 || b1 > 0xbf || (b2 & 0xc0) != 0x80 : return false
+            i += 3
+            continue
+        }
+        if (b0 >= 0xe1 && b0 <= 0xec) || (b0 >= 0xee && b0 <= 0xef) {
+            if i + 2 >= len : return false
+            if (data[i + 1] & 0xc0) != 0x80 || (data[i + 2] & 0xc0) != 0x80 : return false
+            i += 3
+            continue
+        }
+        if b0 == 0xed {
+            if i + 2 >= len : return false
+            let b1 = data[i + 1]
+            let b2 = data[i + 2]
+            if b1 < 0x80 || b1 > 0x9f || (b2 & 0xc0) != 0x80 : return false
+            i += 3
+            continue
+        }
+        if b0 == 0xf0 {
+            if i + 3 >= len : return false
+            let b1 = data[i + 1]
+            let b2 = data[i + 2]
+            let b3 = data[i + 3]
+            if b1 < 0x90 || b1 > 0xbf || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80 : return false
+            i += 4
+            continue
+        }
+        if b0 >= 0xf1 && b0 <= 0xf3 {
+            if i + 3 >= len : return false
+            if (data[i + 1] & 0xc0) != 0x80 || (data[i + 2] & 0xc0) != 0x80 || (data[i + 3] & 0xc0) != 0x80 : return false
+            i += 4
+            continue
+        }
+        if b0 == 0xf4 {
+            if i + 3 >= len : return false
+            let b1 = data[i + 1]
+            let b2 = data[i + 2]
+            let b3 = data[i + 3]
+            if b1 < 0x80 || b1 > 0x8f || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80 : return false
+            i += 4
+            continue
+        }
+        return false
+    }
+    return true
+}
+
+/// Encodes `msg` directly into an existing `ByteBuffer` without allocating a new buffer.
++ fn encode_to_buffer(msg: ProtoMessage, buf: ByteBuffer) {
+    let w = Writer.to_buffer(buf)
+    msg.encode_proto(w)
+}
+
+/// Encodes `msg` into a caller-provided mutable byte slice `out` and returns the bytes written.
+///
+/// Throws `.length_overflow` if `out` is too small to hold the encoded message.
++ fn encode_in(msg: ProtoMessage, out: local mut &[u8]) uint !Error {
+    let w = Writer.new(out.length > 0 && out.length < 4096 ? out.length : 128)
+    msg.encode_proto(w)
+    if w.length > out.length {
+        throw .length_overflow("Encoded message size %{w.length} exceeds output buffer size %{out.length}", 0)
+    }
+    let copied = mem.copy(w.buffer, out)
+    return copied
+}
+
+/// Encodes `msg` and writes all wire bytes to `out`, returning the number of bytes written.
++ fn encode_into(msg: ProtoMessage, out: io.Writer) uint !io.IoError {
+    let w = Writer.new(128)
+    msg.encode_proto(w)
+    if w.length > 0 : io.write_all(out, w.buffer) !>
+    return w.length
+}
+
+/// Writes `msg` with a varint length prefix (protobuf delimited framing) to `out` and returns
+/// the total bytes written (length varint + payload).
++ fn write_delimited_into(msg: ProtoMessage, out: io.Writer) uint !io.IoError {
+    let w = Writer.new(128)
+    w.write_delimited(msg)
+    io.write_all(out, w.buffer) !>
+    return w.length
+}
+
+/// Reads a single varint-length-prefixed protobuf message frame from `input`.
+///
+/// Returns `null` on clean EOF before the first byte of the length prefix.
+/// Throws `.truncated` on premature EOF mid-frame, `.varint_overflow` on an invalid length
+/// varint, `.length_overflow` when the frame exceeds `max_message_bytes`, or `.invalid_value`
+/// on an underlying I/O error.
++ fn read_delimited_from(input: io.Reader, max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES)) ?String !Error {
+    let single = [u8]{ 0 }
+    let result: u64 = 0
+    let shift: u64 = 0
+    let count: uint = 0
+    while count < 10 {
+        let n = input.read(single) ! {
+            if E == .closed {
+                if count == 0 : return null
+                throw .truncated("Unexpected end of stream while reading delimited length varint", count)
+            }
+            throw .invalid_value("I/O error while reading delimited length varint", count)
+        }
+        if n == 0 {
+            if count == 0 : return null
+            throw .truncated("Unexpected end of stream while reading delimited length varint", count)
+        }
+        let b = single[0]
+        if count == 9 && b > 1 {
+            throw .varint_overflow("Delimited message length varint overflows 64 bits", 0)
+        }
+        result = result | ((b & 0x7f).to(u64) << shift)
+        count += 1
+        if (b & 0x80) == 0 : break
+        if count == 10 {
+            throw .varint_overflow("Delimited message length varint exceeds 10 bytes", 0)
+        }
+        shift += 7
+    }
+
+    if max_message_bytes > 0 && result > max_message_bytes.to(u64) {
+        throw .length_overflow("Delimited message length %{result} exceeds limit of %{max_message_bytes} bytes", count)
+    }
+    let msg_len = result.to(uint)
+    if msg_len == 0 : return ""
+
+    let buf = ByteBuffer.new(msg_len)
+    buf.reserve(msg_len)
+    let spare = buf.view_spare(msg_len)
+    io.read_exact(input, spare) ! {
+        if E == .closed {
+            throw .truncated("Unexpected end of stream while reading delimited message body", count)
+        }
+        throw .invalid_value("I/O error while reading delimited message body", count)
+    }
+    buf.skip(msg_len)
+    return buf.into_string()
 }

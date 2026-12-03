@@ -1,3 +1,6 @@
+use valk.io
+use valk.mem
+
 /// Streaming Protocol Buffers wire-format writer backed by a `ByteBuffer`.
 + class Writer {
     /// Underlying output byte buffer.
@@ -23,6 +26,11 @@
         this.buffer.clear()
     }
 
+    /// Returns a zero-copy byte view of the written bytes without copying or consuming the buffer.
+    + fn as_bytes() &[u8] {
+        return this.buffer.view(0, this.buffer.length)
+    }
+
     /// Returns a copy of the written wire bytes as a `String`.
     + fn to_bytes() String {
         return this.buffer.to_string()
@@ -31,6 +39,75 @@
     /// Consumes the buffer and returns the written wire bytes as a `String`.
     + fn into_bytes() String {
         return this.buffer.into_string()
+    }
+
+    /// Writes all currently buffered bytes to `out` and returns the byte count written.
+    + fn write_to(out: io.Writer) uint !io.IoError {
+        let len = this.buffer.length
+        if len > 0 : io.write_all(out, this.buffer) !>
+        return len
+    }
+
+    /// Copies all currently buffered bytes into `out` and returns the byte count copied.
+    ///
+    /// Throws `.length_overflow` if `out.length < this.length`.
+    + fn copy_to(out: local mut &[u8]) uint !Error {
+        let len = this.buffer.length
+        if len > out.length {
+            throw .length_overflow("Writer length %{len} exceeds destination slice capacity %{out.length}", 0)
+        }
+        return mem.copy(this.buffer, out)
+    }
+
+    // --- Zero-allocation in-place length-delimited framing ---
+
+    /// Begins a length-prefixed payload (without a field tag) directly in `this.buffer`.
+    ///
+    /// Pair with `end_delimited(mark)` after writing the payload bytes.
+    + fn begin_delimited() uint {
+        let pos = this.buffer.length
+        this.buffer.write_byte(0)
+        return pos
+    }
+
+    /// Finalizes a length-prefixed payload started by `begin_delimited(mark)`.
+    + fn end_delimited(len_pos: uint) {
+        if len_pos >= this.buffer.length : return
+        let payload_start = len_pos + 1
+        let payload_len = this.buffer.length - payload_start
+        let vsize = varint_size(payload_len.to(u64))
+        if vsize == 1 {
+            this.buffer.set(len_pos, payload_len.to(u8))
+            return
+        }
+        let extra = vsize - 1
+        this.buffer.skip(extra)
+        let i = payload_len
+        while i > 0 {
+            i -= 1
+            this.buffer.set(payload_start + extra + i, this.buffer.get(payload_start + i))
+        }
+        let val = payload_len.to(u64)
+        let p = len_pos
+        while val >= 0x80 {
+            this.buffer.set(p, ((val & 0x7f) | 0x80).to(u8))
+            val = val >> 7
+            p += 1
+        }
+        this.buffer.set(p, val.to(u8))
+    }
+
+    /// Writes a length-delimited field tag and begins an in-place length-prefixed payload.
+    ///
+    /// Pair with `end_len_delimited(mark)` after writing the field's payload directly into `this`.
+    + fn begin_len_delimited(field: u32) uint {
+        this.write_tag(field, WireType.len)
+        return this.begin_delimited()
+    }
+
+    /// Finalizes a length-delimited field started by `begin_len_delimited(field)`.
+    + fn end_len_delimited(len_pos: uint) {
+        this.end_delimited(len_pos)
     }
 
     /// Writes a raw unsigned 64-bit base-128 varint (LEB128).
@@ -122,6 +199,20 @@
     + fn write_raw_bytes(data: local &[u8]) {
         this.write_varint(data.length.to(u64))
         if data.length > 0 : this.buffer.write(data)
+    }
+
+    // --- Delimited message stream framing ---
+
+    /// Writes a varint-length-prefixed `ProtoMessage` frame (zero intermediate allocations).
+    + fn write_delimited(msg: ProtoMessage) {
+        let mark = this.begin_delimited()
+        msg.encode_proto(this)
+        this.end_delimited(mark)
+    }
+
+    /// Writes pre-encoded message bytes with a varint length prefix.
+    + fn write_delimited_bytes(data: local &[u8]) {
+        this.write_raw_bytes(data)
     }
 
     // --- Tagged field writers ---
@@ -222,12 +313,11 @@
         this.write_raw_bytes(v)
     }
 
-    /// Writes an embedded message field implementing `ProtoMessage`.
+    /// Writes an embedded message field implementing `ProtoMessage` without intermediate allocations.
     + fn write_message(field: u32, msg: ProtoMessage) {
-        let sub = Writer.new(64)
-        msg.encode_proto(sub)
-        this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        let mark = this.begin_len_delimited(field)
+        msg.encode_proto(this)
+        this.end_len_delimited(mark)
     }
 
     /// Writes pre-encoded bytes as an embedded message field.
@@ -236,131 +326,301 @@
         this.write_raw_bytes(data)
     }
 
-    // --- Packed repeated scalar field writers ---
+    // --- Zero-allocation packed repeated scalar field writers (Array[T]) ---
 
     /// Writes a packed repeated `int32` field. Empty arrays emit nothing.
     + fn write_packed_int32(field: u32, values: Array[i32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_int32(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += int32_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_int32(v)
     }
 
     /// Writes a packed repeated `int64` field. Empty arrays emit nothing.
     + fn write_packed_int64(field: u32, values: Array[i64]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_int64(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += int64_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_int64(v)
     }
 
     /// Writes a packed repeated `uint32` field. Empty arrays emit nothing.
     + fn write_packed_uint32(field: u32, values: Array[u32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_uint32(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += uint32_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_uint32(v)
     }
 
     /// Writes a packed repeated `uint64` field. Empty arrays emit nothing.
     + fn write_packed_uint64(field: u32, values: Array[u64]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_uint64(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += uint64_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_uint64(v)
     }
 
     /// Writes a packed repeated `sint32` field. Empty arrays emit nothing.
     + fn write_packed_sint32(field: u32, values: Array[i32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_sint32(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += sint32_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sint32(v)
     }
 
     /// Writes a packed repeated `sint64` field. Empty arrays emit nothing.
     + fn write_packed_sint64(field: u32, values: Array[i64]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_sint64(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += sint64_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sint64(v)
     }
 
-    /// Writes a packed repeated `bool` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `bool` field directly without intermediate allocation.
     + fn write_packed_bool(field: u32, values: Array[bool]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length)
-        each values as v : sub.write_raw_bool(v)
+        let byte_len = values.length
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_bool(v)
     }
 
     /// Writes a packed repeated `enum` field. Empty arrays emit nothing.
     + fn write_packed_enum(field: u32, values: Array[i32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 2)
-        each values as v : sub.write_raw_enum(v)
+        let byte_len: uint = 0
+        each values as v : byte_len += enum_size(v)
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_enum(v)
     }
 
-    /// Writes a packed repeated `fixed32` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `fixed32` field directly without intermediate allocation.
     + fn write_packed_fixed32(field: u32, values: Array[u32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 4)
-        each values as v : sub.write_raw_fixed32(v)
+        let byte_len = values.length * 4
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_fixed32(v)
     }
 
-    /// Writes a packed repeated `sfixed32` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `sfixed32` field directly without intermediate allocation.
     + fn write_packed_sfixed32(field: u32, values: Array[i32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 4)
-        each values as v : sub.write_raw_sfixed32(v)
+        let byte_len = values.length * 4
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sfixed32(v)
     }
 
-    /// Writes a packed repeated `fixed64` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `fixed64` field directly without intermediate allocation.
     + fn write_packed_fixed64(field: u32, values: Array[u64]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 8)
-        each values as v : sub.write_raw_fixed64(v)
+        let byte_len = values.length * 8
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_fixed64(v)
     }
 
-    /// Writes a packed repeated `sfixed64` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `sfixed64` field directly without intermediate allocation.
     + fn write_packed_sfixed64(field: u32, values: Array[i64]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 8)
-        each values as v : sub.write_raw_sfixed64(v)
+        let byte_len = values.length * 8
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sfixed64(v)
     }
 
-    /// Writes a packed repeated `float` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `float` field directly without intermediate allocation.
     + fn write_packed_float(field: u32, values: Array[f32]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 4)
-        each values as v : sub.write_raw_float(v)
+        let byte_len = values.length * 4
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_float(v)
     }
 
-    /// Writes a packed repeated `double` field. Empty arrays emit nothing.
+    /// Writes a packed repeated `double` field directly without intermediate allocation.
     + fn write_packed_double(field: u32, values: Array[f64]) {
         if values.length == 0 : return
-        let sub = Writer.new(values.length * 8)
-        each values as v : sub.write_raw_double(v)
+        let byte_len = values.length * 8
         this.write_tag(field, WireType.len)
-        this.write_raw_bytes(sub.buffer)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_double(v)
+    }
+
+    // --- Slice-accepting zero-allocation packed writers (`local &[T]`) ---
+
+    /// Writes a packed repeated `int32` slice without intermediate allocation.
+    + fn write_packed_int32_slice(field: u32, values: local &[i32]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += int32_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_int32(v)
+    }
+
+    /// Writes a packed repeated `int64` slice without intermediate allocation.
+    + fn write_packed_int64_slice(field: u32, values: local &[i64]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += int64_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_int64(v)
+    }
+
+    /// Writes a packed repeated `uint32` slice without intermediate allocation.
+    + fn write_packed_uint32_slice(field: u32, values: local &[u32]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += uint32_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_uint32(v)
+    }
+
+    /// Writes a packed repeated `uint64` slice without intermediate allocation.
+    + fn write_packed_uint64_slice(field: u32, values: local &[u64]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += uint64_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_uint64(v)
+    }
+
+    /// Writes a packed repeated `sint32` slice without intermediate allocation.
+    + fn write_packed_sint32_slice(field: u32, values: local &[i32]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += sint32_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sint32(v)
+    }
+
+    /// Writes a packed repeated `sint64` slice without intermediate allocation.
+    + fn write_packed_sint64_slice(field: u32, values: local &[i64]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += sint64_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sint64(v)
+    }
+
+    /// Writes a packed repeated `bool` slice without intermediate allocation.
+    + fn write_packed_bool_slice(field: u32, values: local &[bool]) {
+        if values.length == 0 : return
+        let byte_len = values.length
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_bool(v)
+    }
+
+    /// Writes a packed repeated `enum` slice without intermediate allocation.
+    + fn write_packed_enum_slice(field: u32, values: local &[i32]) {
+        if values.length == 0 : return
+        let byte_len: uint = 0
+        each values as v : byte_len += enum_size(v)
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_enum(v)
+    }
+
+    /// Writes a packed repeated `fixed32` slice without intermediate allocation.
+    + fn write_packed_fixed32_slice(field: u32, values: local &[u32]) {
+        if values.length == 0 : return
+        let byte_len = values.length * 4
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_fixed32(v)
+    }
+
+    /// Writes a packed repeated `sfixed32` slice without intermediate allocation.
+    + fn write_packed_sfixed32_slice(field: u32, values: local &[i32]) {
+        if values.length == 0 : return
+        let byte_len = values.length * 4
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sfixed32(v)
+    }
+
+    /// Writes a packed repeated `fixed64` slice without intermediate allocation.
+    + fn write_packed_fixed64_slice(field: u32, values: local &[u64]) {
+        if values.length == 0 : return
+        let byte_len = values.length * 8
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_fixed64(v)
+    }
+
+    /// Writes a packed repeated `sfixed64` slice without intermediate allocation.
+    + fn write_packed_sfixed64_slice(field: u32, values: local &[i64]) {
+        if values.length == 0 : return
+        let byte_len = values.length * 8
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_sfixed64(v)
+    }
+
+    /// Writes a packed repeated `float` slice without intermediate allocation.
+    + fn write_packed_float_slice(field: u32, values: local &[f32]) {
+        if values.length == 0 : return
+        let byte_len = values.length * 4
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_float(v)
+    }
+
+    /// Writes a packed repeated `double` slice without intermediate allocation.
+    + fn write_packed_double_slice(field: u32, values: local &[f64]) {
+        if values.length == 0 : return
+        let byte_len = values.length * 8
+        this.write_tag(field, WireType.len)
+        this.write_varint(byte_len.to(u64))
+        this.buffer.reserve(byte_len)
+        each values as v : this.write_raw_double(v)
     }
 }

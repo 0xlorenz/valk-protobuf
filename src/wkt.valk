@@ -1,0 +1,781 @@
+use valk.json
+
+/// Returns the list of built-in Google Well-Known Type `.proto` import paths.
++ fn well_known_proto_paths() Array[String] {
+    return Array[String]{
+        "google/protobuf/timestamp.proto",
+        "google/protobuf/duration.proto",
+        "google/protobuf/empty.proto",
+        "google/protobuf/any.proto",
+        "google/protobuf/struct.proto",
+        "google/protobuf/wrappers.proto",
+        "google/protobuf/field_mask.proto"
+    }
+}
+
+/// Returns true if `import_path` is a built-in Google Well-Known Type `.proto` file.
++ fn is_well_known_proto(import_path: String) bool {
+    return isset(get_well_known_proto(import_path))
+}
+
+/// Returns the canonical `.proto` source for a built-in Google Well-Known Type, or `null`.
++ fn get_well_known_proto(import_path: String) ?String {
+    match import_path {
+        "google/protobuf/timestamp.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nmessage Timestamp {\n  int64 seconds = 1;\n  int32 nanos = 2;\n}\n"
+        "google/protobuf/duration.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nmessage Duration {\n  int64 seconds = 1;\n  int32 nanos = 2;\n}\n"
+        "google/protobuf/empty.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nmessage Empty {}\n"
+        "google/protobuf/any.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nmessage Any {\n  string type_url = 1;\n  bytes value = 2;\n}\n"
+        "google/protobuf/struct.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nenum NullValue {\n  NULL_VALUE = 0;\n}\nmessage Struct {\n  map<string, Value> fields = 1;\n}\nmessage Value {\n  oneof kind {\n    NullValue null_value = 1;\n    double number_value = 2;\n    string string_value = 3;\n    bool bool_value = 4;\n    Struct struct_value = 5;\n    ListValue list_value = 6;\n  }\n}\nmessage ListValue {\n  repeated Value values = 1;\n}\n"
+        "google/protobuf/wrappers.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nmessage DoubleValue { double value = 1; }\nmessage FloatValue { float value = 1; }\nmessage Int64Value { int64 value = 1; }\nmessage UInt64Value { uint64 value = 1; }\nmessage Int32Value { int32 value = 1; }\nmessage UInt32Value { uint32 value = 1; }\nmessage BoolValue { bool value = 1; }\nmessage StringValue { string value = 1; }\nmessage BytesValue { bytes value = 1; }\n"
+        "google/protobuf/field_mask.proto" => return "syntax = \"proto3\";\npackage google.protobuf;\nmessage FieldMask {\n  repeated string paths = 1;\n}\n"
+        default => return null
+    }
+}
+
+/// Parses and returns the `FileDescriptor` for a built-in Google Well-Known Type, or `null`.
++ fn well_known_file(import_path: String) ?FileDescriptor {
+    let src = get_well_known_proto(import_path) ?! return null
+    return parse_proto(src) ! return null
+}
+
+/// Well-Known Type `google.protobuf.Timestamp`: UTC point in time independent of timezone.
++ class Timestamp is ProtoMessage {
+    /// Seconds of UTC time since Unix epoch `1970-01-01T00:00:00Z`.
+    + seconds: i64 (0)
+    /// Non-negative fractions of a second at nanosecond resolution (`0 ..= 999_999_999`).
+    + nanos: i32 (0)
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        if this.seconds != 0 : size += tag_size(1) + int64_size(this.seconds)
+        if this.nanos != 0 : size += tag_size(2) + int32_size(this.nanos)
+        return size
+    }
+
+    /// Encodes this timestamp into `w`.
+    + fn encode_proto(w: Writer) {
+        if this.seconds != 0 : w.write_int64(1, this.seconds)
+        if this.nanos != 0 : w.write_int32(2, this.nanos)
+    }
+
+    /// Encodes this timestamp into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?! break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    this.seconds = r.read_int64() !>
+                }
+                2 => {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    this.nanos = r.read_int32() !>
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Decodes a `Timestamp` from a `Reader`.
+    + static fn decode_proto_reader(r: Reader) Timestamp !Error {
+        let msg = Timestamp {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes a `Timestamp` from a heap-backed byte slice without copying.
+    + static fn decode_proto_slice(data: &[u8]) Timestamp !Error {
+        return Timestamp.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes a `Timestamp` from protobuf wire bytes.
+    + static fn decode_proto(data: local &[u8]) Timestamp !Error {
+        return Timestamp.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Formats this timestamp as a canonical proto3 RFC 3339 UTC string (e.g., `"2026-01-01T00:00:00Z"`).
+    + fn to_rfc3339() String {
+        return format_timestamp_rfc3339(this.seconds, this.nanos)
+    }
+
+    /// Parses an RFC 3339 timestamp string into a `Timestamp`.
+    + static fn from_rfc3339(text: String) Timestamp !Error {
+        let sec, nanos = parse_timestamp_rfc3339(text) !>
+        return Timestamp { seconds: sec, nanos: nanos }
+    }
+
+    /// Converts this timestamp into its canonical proto3 JSON RFC 3339 string value.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let _ = options
+        return this.to_rfc3339()
+    }
+
+    /// Serializes this timestamp as a canonical proto3 JSON string.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Parses a canonical proto3 JSON `json.Value` (RFC 3339 string) into a `Timestamp`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Timestamp !Error {
+        let _ = options
+        let s = json_parse_string(val) !>
+        return Timestamp.from_rfc3339(s) !>
+    }
+
+    /// Parses canonical proto3 JSON text into a `Timestamp`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Timestamp !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Timestamp.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.Duration`: signed fixed-length span of time.
++ class Duration is ProtoMessage {
+    /// Signed seconds of the span of time.
+    + seconds: i64 (0)
+    /// Signed fractions of a second at nanosecond resolution (`-999_999_999 ..= 999_999_999`).
+    + nanos: i32 (0)
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        if this.seconds != 0 : size += tag_size(1) + int64_size(this.seconds)
+        if this.nanos != 0 : size += tag_size(2) + int32_size(this.nanos)
+        return size
+    }
+
+    /// Encodes this duration into `w`.
+    + fn encode_proto(w: Writer) {
+        if this.seconds != 0 : w.write_int64(1, this.seconds)
+        if this.nanos != 0 : w.write_int32(2, this.nanos)
+    }
+
+    /// Encodes this duration into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?! break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    this.seconds = r.read_int64() !>
+                }
+                2 => {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    this.nanos = r.read_int32() !>
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Decodes a `Duration` from a `Reader`.
+    + static fn decode_proto_reader(r: Reader) Duration !Error {
+        let msg = Duration {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes a `Duration` from a heap-backed byte slice without copying.
+    + static fn decode_proto_slice(data: &[u8]) Duration !Error {
+        return Duration.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes a `Duration` from protobuf wire bytes.
+    + static fn decode_proto(data: local &[u8]) Duration !Error {
+        return Duration.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Formats this duration as a canonical proto3 JSON duration string (e.g., `"3.500s"`, `"-1s"`).
+    + fn to_duration_string() String {
+        return format_duration_string(this.seconds, this.nanos)
+    }
+
+    /// Parses a proto3 JSON duration string (e.g., `"1.5s"`, `"-0.25s"`) into a `Duration`.
+    + static fn from_duration_string(text: String) Duration !Error {
+        let sec, nanos = parse_duration_string(text) !>
+        return Duration { seconds: sec, nanos: nanos }
+    }
+
+    /// Converts this duration into its canonical proto3 JSON string value.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let _ = options
+        return this.to_duration_string()
+    }
+
+    /// Serializes this duration as a canonical proto3 JSON string.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Parses a canonical proto3 JSON `json.Value` into a `Duration`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Duration !Error {
+        let _ = options
+        let s = json_parse_string(val) !>
+        return Duration.from_duration_string(s) !>
+    }
+
+    /// Parses canonical proto3 JSON text into a `Duration`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Duration !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Duration.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.Empty`: generic empty message.
++ class Empty is ProtoMessage {
+    /// Returns `0`.
+    + fn proto_size() uint {
+        return 0
+    }
+
+    /// Encodes nothing (empty message).
+    + fn encode_proto(w: Writer) {
+        if w.length == 0 : return
+    }
+
+    /// Returns `""`.
+    + fn to_proto_bytes() String {
+        return ""
+    }
+
+    /// Skips any unknown wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?! break
+            let _, wt = tag
+            r.skip_field(wt) !>
+        }
+    }
+
+    /// Decodes an `Empty` from `r`.
+    + static fn decode_proto_reader(r: Reader) Empty !Error {
+        let msg = Empty {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes an `Empty` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Empty !Error {
+        return Empty.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes an `Empty` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Empty !Error {
+        return Empty.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Converts this `Empty` to an empty JSON object `{}`.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let _ = options
+        return Map[json.Value]{}
+    }
+
+    /// Serializes this `Empty` as `"{}"`.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Parses a JSON object into an `Empty`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Empty !Error {
+        let _ = options
+        let _ = val.object_value() ! throw .invalid_value("Expected JSON object for Empty", 0)
+        return Empty {}
+    }
+
+    /// Parses JSON text into an `Empty`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Empty !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Empty.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.Any`: arbitrary serialized message along with a type URL.
++ class Any is ProtoMessage {
+    /// URL/resource name uniquely identifying the type of the serialized message (e.g., `"type.googleapis.com/pkg.Msg"`).
+    + type_url: String ("")
+    /// Serialized protobuf wire bytes of the packed message.
+    + value: String ("")
+
+    /// Packs `msg` into an `Any` message with `type_url`.
+    + static fn pack(type_url: String, msg: ProtoMessage) Any {
+        return Any {
+            type_url: type_url
+            value: msg.to_proto_bytes()
+        }
+    }
+
+    /// Returns the protobuf message type name after the last `'/'` in `type_url`.
+    + fn type_name() String {
+        let i = this.type_url.bytes
+        while i > 0 {
+            i -= 1
+            if this.type_url.get(i) == '/' {
+                return this.type_url.range(i + 1, this.type_url.bytes)
+            }
+        }
+        return this.type_url
+    }
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        if this.type_url.bytes > 0 : size += bytes_field_size(1, this.type_url.bytes)
+        if this.value.bytes > 0 : size += bytes_field_size(2, this.value.bytes)
+        return size
+    }
+
+    /// Encodes this `Any` into `w`.
+    + fn encode_proto(w: Writer) {
+        if this.type_url.bytes > 0 : w.write_string(1, this.type_url)
+        if this.value.bytes > 0 : w.write_bytes(2, this.value)
+    }
+
+    /// Encodes this `Any` into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?! break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    this.type_url = r.read_string() !>
+                }
+                2 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    this.value = r.read_bytes() !>
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Decodes an `Any` from `r`.
+    + static fn decode_proto_reader(r: Reader) Any !Error {
+        let msg = Any {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes an `Any` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Any !Error {
+        return Any.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes an `Any` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Any !Error {
+        return Any.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Converts this `Any` into a JSON object (`typeUrl` and base64 `value`).
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let opts = options ?? JsonOptions {}
+        let obj = Map[json.Value]{}
+        if opts.emit_default_values || this.type_url.bytes > 0 {
+            obj.set(opts.use_proto_names ? "type_url" : "typeUrl", this.type_url)
+        }
+        if opts.emit_default_values || this.value.bytes > 0 {
+            obj.set("value", json_encode_bytes(this.value))
+        }
+        return obj
+    }
+
+    /// Serializes this `Any` into JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Decodes an `Any` from a JSON object.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Any !Error {
+        let _ = options
+        let obj = val.object_value() ! throw .invalid_value("Expected JSON object for Any", 0)
+        let msg = Any {}
+        each obj as jv, k {
+            if jv.is_null : continue
+            if k == "typeUrl" || k == "type_url" || k == "@type" {
+                msg.type_url = json_parse_string(jv) !>
+            } else if k == "value" {
+                msg.value = json_decode_bytes(json_parse_string(jv) !>) !>
+            }
+        }
+        return msg
+    }
+
+    /// Decodes an `Any` from JSON text.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Any !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Any.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.FieldMask`: set of symbolic field paths.
++ class FieldMask is ProtoMessage {
+    /// Field mask paths (e.g., `"user.display_name"`).
+    + paths: Array[String] (.{})
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        each this.paths as p : size += bytes_field_size(1, p.bytes)
+        return size
+    }
+
+    /// Encodes this `FieldMask` into `w`.
+    + fn encode_proto(w: Writer) {
+        each this.paths as p : w.write_string(1, p)
+    }
+
+    /// Encodes this `FieldMask` into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?! break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    r.count_element() !>
+                    this.paths.append(r.read_string() !>)
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Decodes a `FieldMask` from `r`.
+    + static fn decode_proto_reader(r: Reader) FieldMask !Error {
+        let msg = FieldMask {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes a `FieldMask` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) FieldMask !Error {
+        return FieldMask.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes a `FieldMask` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) FieldMask !Error {
+        return FieldMask.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Converts this `FieldMask` into its canonical proto3 comma-separated camelCase JSON string.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let _ = options
+        let out = Array[String]{}
+        each this.paths as p : out.append(snake_to_camel(p))
+        return out.join(",")
+    }
+
+    /// Serializes this `FieldMask` into canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Decodes a canonical proto3 comma-separated JSON string into a `FieldMask`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) FieldMask !Error {
+        let _ = options
+        let s = json_parse_string(val) !>
+        let fm = FieldMask {}
+        if s.bytes > 0 {
+            let parts = s.split(",")
+            each parts as p : fm.paths.append(camel_to_snake_mask(p))
+        }
+        return fm
+    }
+
+    /// Decodes canonical proto3 JSON text into a `FieldMask`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) FieldMask !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return FieldMask.from_json_value(val, options) !>
+    }
+}
+
+// --- RFC 3339 & Duration formatting/parsing helpers ---
+
+fn pad_uint(buf: ByteBuffer, v: uint, width: uint) {
+    let tmp = ByteBuffer.new(16)
+    tmp.write_uint_ascii(v)
+    let len = tmp.length
+    while len < width {
+        buf.write_byte('0')
+        len += 1
+    }
+    buf.write(tmp)
+}
+
+fn format_timestamp_rfc3339(seconds: i64, nanos: i32) String {
+    // Civil date from Unix days (Howard Hinnant's algorithm)
+    let days = seconds / 86400
+    let rem = seconds % 86400
+    if rem < 0 {
+        rem += 86400
+        days -= 1
+    }
+    let z = days + 719468
+    let era = (z >= 0 ? z : z - 146096) / 146097
+    let doe = (z - era * 146097).to(u64)
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe.to(i64) + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp < 10 ? mp + 3 : mp - 9
+    if m <= 2 : y += 1
+
+    let hour = (rem / 3600).to(uint)
+    let minute = ((rem % 3600) / 60).to(uint)
+    let second = (rem % 60).to(uint)
+
+    let buf = ByteBuffer.new(32)
+    pad_uint(buf, y.to(uint), 4)
+    buf.write_byte('-')
+    pad_uint(buf, m.to(uint), 2)
+    buf.write_byte('-')
+    pad_uint(buf, d.to(uint), 2)
+    buf.write_byte('T')
+    pad_uint(buf, hour, 2)
+    buf.write_byte(':')
+    pad_uint(buf, minute, 2)
+    buf.write_byte(':')
+    pad_uint(buf, second, 2)
+
+    if nanos > 0 {
+        buf.write_byte('.')
+        let n = nanos.to(uint)
+        if n % 1000000 == 0 {
+            pad_uint(buf, n / 1000000, 3)
+        } else if n % 1000 == 0 {
+            pad_uint(buf, n / 1000, 6)
+        } else {
+            pad_uint(buf, n, 9)
+        }
+    }
+    buf.write_byte('Z')
+    return buf.into_string()
+}
+
+fn parse_fixed_digits(s: String, pos: uint, count: uint) i64 !Error {
+    if pos + count > s.bytes {
+        throw .invalid_value("Truncated RFC 3339 timestamp", pos)
+    }
+    let val: i64 = 0
+    let i: uint = 0
+    while i < count {
+        let ch = s.get(pos + i)
+        if ch < '0' || ch > '9' {
+            throw .invalid_value("Invalid digit in RFC 3339 timestamp", pos + i)
+        }
+        val = val * 10 + (ch - '0').to(i64)
+        i += 1
+    }
+    return val
+}
+
+fn parse_timestamp_rfc3339(text: String) (i64, i32) !Error {
+    if text.bytes < 20 {
+        throw .invalid_value("Invalid RFC 3339 timestamp: '%{text}'", 0)
+    }
+    let year = parse_fixed_digits(text, 0, 4) !>
+    if text.get(4) != '-' : throw .invalid_value("Expected '-' in RFC 3339 timestamp", 4)
+    let month = parse_fixed_digits(text, 5, 2) !>
+    if text.get(7) != '-' : throw .invalid_value("Expected '-' in RFC 3339 timestamp", 7)
+    let day = parse_fixed_digits(text, 8, 2) !>
+    let sep = text.get(10)
+    if sep != 'T' && sep != 't' : throw .invalid_value("Expected 'T' in RFC 3339 timestamp", 10)
+    let hour = parse_fixed_digits(text, 11, 2) !>
+    if text.get(13) != ':' : throw .invalid_value("Expected ':' in RFC 3339 timestamp", 13)
+    let minute = parse_fixed_digits(text, 14, 2) !>
+    if text.get(16) != ':' : throw .invalid_value("Expected ':' in RFC 3339 timestamp", 16)
+    let second = parse_fixed_digits(text, 17, 2) !>
+
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+        throw .invalid_value("RFC 3339 timestamp component out of range", 0)
+    }
+
+    let pos: uint = 19
+    let nanos: i32 = 0
+    if pos < text.bytes && text.get(pos) == '.' {
+        pos += 1
+        let digits: uint = 0
+        let scale: i32 = 100000000
+        while pos < text.bytes {
+            let ch = text.get(pos)
+            if ch < '0' || ch > '9' : break
+            if digits >= 9 {
+                throw .invalid_value("Too many fractional digits in RFC 3339 timestamp", pos)
+            }
+            nanos += (ch - '0').to(i32) * scale
+            scale = scale / 10
+            digits += 1
+            pos += 1
+        }
+        if digits == 0 {
+            throw .invalid_value("Expected fractional digits after '.' in RFC 3339 timestamp", pos)
+        }
+    }
+
+    if pos >= text.bytes {
+        throw .invalid_value("Missing timezone offset in RFC 3339 timestamp", pos)
+    }
+    let tz_offset: i64 = 0
+    let tz = text.get(pos)
+    if tz == 'Z' || tz == 'z' {
+        pos += 1
+    } else if tz == '+' || tz == '-' {
+        let sign: i64 = tz == '+' ? 1 : -1
+        pos += 1
+        let tz_h = parse_fixed_digits(text, pos, 2) !>
+        pos += 2
+        if pos >= text.bytes || text.get(pos) != ':' {
+            throw .invalid_value("Expected ':' in RFC 3339 timezone offset", pos)
+        }
+        pos += 1
+        let tz_m = parse_fixed_digits(text, pos, 2) !>
+        pos += 2
+        if tz_h > 23 || tz_m > 59 {
+            throw .invalid_value("Invalid RFC 3339 timezone offset", pos)
+        }
+        tz_offset = sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        throw .invalid_value("Invalid timezone indicator in RFC 3339 timestamp", pos)
+    }
+    if pos != text.bytes {
+        throw .invalid_value("Trailing characters in RFC 3339 timestamp", pos)
+    }
+
+    // Days from civil date (Howard Hinnant's algorithm)
+    let y = month <= 2 ? year - 1 : year
+    let era = (y >= 0 ? y : y - 399) / 400
+    let yoe = (y - era * 400).to(u64)
+    let m_adj = (month > 2 ? month - 3 : month + 9).to(u64)
+    let doy = (153 * m_adj + 2) / 5 + day.to(u64) - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe.to(i64) - 719468
+
+    let total_sec = days * 86400 + hour * 3600 + minute * 60 + second - tz_offset
+    return (total_sec, nanos)
+}
+
+fn format_duration_string(seconds: i64, nanos: i32) String {
+    let buf = ByteBuffer.new(24)
+    let neg = seconds < 0 || nanos < 0
+    if neg : buf.write_byte('-')
+    let abs_sec: u64 = seconds < 0 ? (0 - (seconds + 1)).to(u64) + 1 : seconds.to(u64)
+    let abs_nanos: uint = nanos < 0 ? (0 - nanos).to(uint) : nanos.to(uint)
+    buf.write_uint_ascii(abs_sec.to(uint))
+    if abs_nanos > 0 {
+        buf.write_byte('.')
+        if abs_nanos % 1000000 == 0 {
+            pad_uint(buf, abs_nanos / 1000000, 3)
+        } else if abs_nanos % 1000 == 0 {
+            pad_uint(buf, abs_nanos / 1000, 6)
+        } else {
+            pad_uint(buf, abs_nanos, 9)
+        }
+    }
+    buf.write_byte('s')
+    return buf.into_string()
+}
+
+fn parse_duration_string(text: String) (i64, i32) !Error {
+    if text.bytes < 2 || text.get(text.bytes - 1) != 's' {
+        throw .invalid_value("Invalid duration string: '%{text}'", 0)
+    }
+    let pos: uint = 0
+    let end = text.bytes - 1
+    let neg = false
+    if text.get(pos) == '-' {
+        neg = true
+        pos += 1
+    } else if text.get(pos) == '+' {
+        pos += 1
+    }
+    if pos >= end {
+        throw .invalid_value("Invalid duration string: '%{text}'", pos)
+    }
+    let sec: u64 = 0
+    let int_digits: uint = 0
+    let max_sec: u64 = 315576000000
+    while pos < end {
+        let ch = text.get(pos)
+        if ch == '.' : break
+        if ch < '0' || ch > '9' {
+            throw .invalid_value("Invalid digit in duration string", pos)
+        }
+        let d = (ch - '0').to(u64)
+        if sec > (max_sec - d) / 10 {
+            throw .invalid_value("Duration seconds out of proto3 range", pos)
+        }
+        sec = sec * 10 + d
+        int_digits += 1
+        pos += 1
+    }
+    let nanos: i32 = 0
+    if pos < end && text.get(pos) == '.' {
+        pos += 1
+        let frac_digits: uint = 0
+        let scale: i32 = 100000000
+        while pos < end {
+            let ch = text.get(pos)
+            if ch < '0' || ch > '9' {
+                throw .invalid_value("Invalid fractional digit in duration string", pos)
+            }
+            if frac_digits >= 9 {
+                throw .invalid_value("Too many fractional digits in duration string", pos)
+            }
+            nanos += (ch - '0').to(i32) * scale
+            scale = scale / 10
+            frac_digits += 1
+            pos += 1
+        }
+        if frac_digits == 0 && int_digits == 0 {
+            throw .invalid_value("Invalid duration string: '%{text}'", pos)
+        }
+    }
+    let s_i64 = neg ? -(sec.to(i64)) : sec.to(i64)
+    let n_i32 = neg ? -nanos : nanos
+    return (s_i64, n_i32)
+}

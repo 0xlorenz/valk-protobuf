@@ -225,3 +225,159 @@ message Msg {
     }
     assert(got_unknown)
 }
+
+test "DynamicMessage fixes: oneof submessage merge, packed at max_depth, map message default/merge, sibling scoping, and unknown varint type" {
+    let schema = "
+syntax = \"proto3\";
+package scoping;
+
+message Outer {
+    enum Kind {
+        KIND_ZERO = 0;
+        KIND_ONE = 1;
+    }
+    message Helper {
+        string a = 1;
+        int32 b = 2;
+    }
+    message Inner {
+        Helper sibling_ref = 1;
+        Kind sibling_enum = 2;
+        repeated int32 nums = 3;
+        oneof choice {
+            Helper opt_helper = 4;
+            string text = 5;
+        }
+        map<string, Helper> helpers = 6;
+        MissingType unknown_ref = 7;
+    }
+}
+"
+    let file = protobuf.parse_proto(schema) ! { assert(false) return }
+    let inner_desc = file.find_message("Outer.Inner") ?! { assert(false) return }
+
+    // 1. Sibling nested message + enum resolution & oneof message merge across 2 wire occurrences
+    let part1 = protobuf.Writer.new()
+    part1.write_string(1, "first")
+    let part2 = protobuf.Writer.new()
+    part2.write_int32(2, 42)
+
+    // Map entry with omitted field 2 (value omitted -> must default to empty DynamicMessage, NOT enum 0!)
+    let map_omitted = protobuf.Writer.new()
+    map_omitted.write_string(1, "empty_val")
+
+    // Map entry with two field 2 occurrences -> must merge!
+    let map_merged = protobuf.Writer.new()
+    map_merged.write_string(1, "merged_val")
+    map_merged.write_message_bytes(2, part1.buffer)
+    map_merged.write_message_bytes(2, part2.buffer)
+
+    let w = protobuf.Writer.new()
+    w.write_message_bytes(1, part1.buffer)
+    w.write_enum(2, 1)
+    w.write_packed_int32(3, Array[i32]{ 10, 20 })
+    w.write_message_bytes(4, part1.buffer)
+    w.write_message_bytes(4, part2.buffer)
+    w.write_message_bytes(6, map_omitted.buffer)
+    w.write_message_bytes(6, map_merged.buffer)
+
+    let wire = w.into_bytes()
+    // Zero-copy decode_slice!
+    let dec = protobuf.DynamicMessage.decode_slice(inner_desc, wire, file) ! {
+        println("Decode error: %{E.message}")
+        assert(false)
+        return
+    }
+
+    let sref = dec.get_message("sibling_ref") ?! { assert(false) return }
+    assert(sref.get_string("a") == "first")
+    assert(dec.get_enum("sibling_enum") == 1)
+
+    // Oneof message merged both occurrences!
+    let oh = dec.get_message("opt_helper") ?! { assert(false) return }
+    assert(oh.get_string("a") == "first" && oh.get_int32("b") == 42)
+
+    // Map omitted value is a DynamicMessage (not enum 0), and repeated value merged!
+    let helpers = dec.get("helpers") ?! { assert(false) return }
+    let mv_empty = helpers.map_get_string("empty_val") ?! { assert(false) return }
+    assert(mv_empty.kind == protobuf.DynamicKind.message_val && isset(mv_empty.message_value))
+    let mv_merged = helpers.map_get_string("merged_val") ?! { assert(false) return }
+    let mm = mv_merged.message_value ?! { assert(false) return }
+    assert(mm.get_string("a") == "first" && mm.get_int32("b") == 42)
+
+    // 2. Packed repeated scalar at depth == max_depth must NOT trigger .depth_limit!
+    let wp = protobuf.Writer.new()
+    wp.write_packed_int32(3, Array[i32]{ 7, 8, 9 })
+    let r_at_limit = protobuf.Reader.new(wp.into_bytes(), 0)
+    let dec_packed = protobuf.DynamicMessage.decode_reader(inner_desc, r_at_limit, file) ! {
+        println("Unexpected depth error on packed scalar: %{E.message}")
+        assert(false)
+        return
+    }
+    assert(dec_packed.get_list("nums").length == 3)
+
+    // 3. Unknown type with WireType.varint must throw .unknown_type (not silently decode as enum!)
+    let wu = protobuf.Writer.new()
+    wu.write_int32(7, 123)
+    let got_unknown = false
+    protobuf.DynamicMessage.decode_slice(inner_desc, wu.into_bytes(), file) ! {
+        assert(E is .unknown_type)
+        got_unknown = true
+    }
+    assert(got_unknown)
+}
+
+test "DynamicMessage unknown-field preservation across decode and re-encode" {
+    let schema = "
+syntax = \"proto3\";
+message Inner { string name = 1; }
+message Outer {
+    int32 id = 1;
+    Inner inner = 2;
+}
+"
+    let file = protobuf.parse_proto(schema) ! { assert(false) return }
+    let outer_desc = file.find_message("Outer") ?! { assert(false) return }
+
+    let inner_w = protobuf.Writer.new()
+    inner_w.write_string(1, "ok")
+    inner_w.write_int32(88, 999) // unknown inner field
+
+    let w = protobuf.Writer.new()
+    w.write_int32(1, 5)
+    w.write_message_bytes(2, inner_w.buffer)
+    w.write_string(99, "unknown-outer")
+    let raw = w.into_bytes()
+
+    // Decode with preserve_unknown_fields = true, re-encode, verify unknown fields survived!
+    let msg = protobuf.DynamicMessage.decode_slice(outer_desc, raw, file, null, true) ! { assert(false) return }
+    assert(msg.unknown_fields.length > 0)
+    let reencoded = msg.encode()
+
+    let r = protobuf.Reader.new(reencoded)
+    let found_outer_99 = false
+    let found_inner_88 = false
+    while true {
+        let tag = (r.next_tag() ! { assert(false) return }) ?! break
+        let num, wt = tag
+        if num == 99 {
+            assert((r.read_string() ! { assert(false) return }) == "unknown-outer")
+            found_outer_99 = true
+        } else if num == 2 {
+            let sr = r.read_submessage() ! { assert(false) return }
+            while true {
+                let st = (sr.next_tag() ! { assert(false) return }) ?! break
+                let snum, swt = st
+                if snum == 88 {
+                    assert((sr.read_int32() ! { assert(false) return }) == 999)
+                    found_inner_88 = true
+                } else {
+                    sr.skip_field(swt) ! { assert(false) return }
+                }
+            }
+        } else {
+            r.skip_field(wt) ! { assert(false) return }
+        }
+    }
+    assert(found_outer_99 && found_inner_88)
+}

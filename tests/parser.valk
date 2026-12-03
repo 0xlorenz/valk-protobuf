@@ -247,3 +247,132 @@ message Item {
     let fname = item.field_by_name("name") ?! { assert(false) return }
     assert(isset(fname.get_option("(my.pkg.validate)")))
 }
+
+test "Parser hardens against integer overflow, recursion depth, reserved 19000..19999, and invalid reserved ranges" {
+    // Huge decimal integer overflow must not silently wrap into a valid field number
+    let ov1 = false
+    protobuf.parse_proto("syntax = \"proto3\"; message M { int32 x = 18446744073709551617; }") ! {
+        assert(E is .syntax_error)
+        ov1 = true
+    }
+    assert(ov1)
+
+    // Hex overflow
+    let ov2 = false
+    protobuf.parse_proto("syntax = \"proto3\"; enum E { A = 0; B = 0x10000000000000001; }") ! {
+        assert(E is .syntax_error)
+        ov2 = true
+    }
+    assert(ov2)
+
+    // Reserved protobuf implementation range 19000..19999 rejected
+    let res_err = false
+    protobuf.parse_proto("syntax = \"proto3\"; message M { int32 x = 19000; }") ! {
+        assert(E is .invalid_field_number)
+        res_err = true
+    }
+    assert(res_err)
+
+    let res_err2 = false
+    protobuf.parse_proto("syntax = \"proto3\"; message M { int32 x = 19999; }") ! {
+        assert(E is .invalid_field_number)
+        res_err2 = true
+    }
+    assert(res_err2)
+
+    // Negative reserved field number in message rejected
+    let neg_res = false
+    protobuf.parse_proto("syntax = \"proto3\"; message M { reserved -5; }") ! {
+        assert(E is .invalid_field_number)
+        neg_res = true
+    }
+    assert(neg_res)
+
+    // Reversed reserved range (end < start) rejected
+    let rev_res = false
+    protobuf.parse_proto("syntax = \"proto3\"; message M { reserved 10 to 5; }") ! {
+        assert(E is .syntax_error)
+        rev_res = true
+    }
+    assert(rev_res)
+
+    // Deeply nested messages exceeding MAX_PARSE_DEPTH rejected with .depth_limit
+    let deep = ByteBuffer.new(2048)
+    deep.write("syntax = \"proto3\";\n")
+    each 0 .. 110 : deep.write("message N { ")
+    each 0 .. 110 : deep.write("} ")
+    let depth_err = false
+    protobuf.parse_proto(deep.into_string()) ! {
+        assert(E is .depth_limit)
+        depth_err = true
+    }
+    assert(depth_err)
+}
+
+test "Parser supports oneof custom options, Unicode/1-hex escapes, extend blocks, and FileDescriptor.validate" {
+    let schema = "
+syntax = \"proto3\";
+package ext.demo;
+
+option (demo.text) = \"\\x5\\x41\\u00e9\\uD83D\\uDE00\\U0001F600\";
+
+extend google.protobuf.FieldOptions {
+    string my_tag = 50001;
+}
+
+message Holder {
+    oneof choice {
+        option (demo.oneof_opt).flag = true;
+        string a = 1;
+        int32 b = 2;
+    }
+}
+"
+    let file = protobuf.parse_proto(schema) ! {
+        println("Parse error: %{E.message}")
+        assert(false)
+        return
+    }
+    file.validate() ! { assert(false) return }
+
+    let escaped = file.get_option("(demo.text)") ?? ""
+    assert(escaped == "\x05A\xc3\xa9\xf0\x9f\x98\x80\xf0\x9f\x98\x80")
+
+    assert(file.extensions.length == 1)
+    let ext = file.extensions.get(0) ! { assert(false) return }
+    assert(ext.extendee == "google.protobuf.FieldOptions" && ext.fields.length == 1)
+
+    let holder = file.find_message("Holder") ?! { assert(false) return }
+    let ch = holder.oneofs.get(0) ! { assert(false) return }
+    assert(ch.options.length == 1)
+
+    // Schema validation catches duplicate field numbers
+    let dup_num = protobuf.parse_proto("syntax = \"proto3\"; message M { int32 a = 1; string b = 1; }") ! { assert(false) return }
+    let caught_dup_num = false
+    dup_num.validate() ! { assert(E is .invalid_field_number) ; caught_dup_num = true }
+    assert(caught_dup_num)
+
+    // Schema validation catches duplicate field names
+    let dup_name = protobuf.parse_proto("syntax = \"proto3\"; message M { int32 a = 1; string a = 2; }") ! { assert(false) return }
+    let caught_dup_name = false
+    dup_name.validate() ! { assert(E is .syntax_error) ; caught_dup_name = true }
+    assert(caught_dup_name)
+
+    // Schema validation catches reserved field number collision
+    let res_col = protobuf.parse_proto("syntax = \"proto3\"; message M { reserved 5 to 10; int32 x = 7; }") ! { assert(false) return }
+    let caught_res = false
+    res_col.validate() ! { assert(E is .invalid_field_number) ; caught_res = true }
+    assert(caught_res)
+
+    // Schema validation catches proto3 enum first value != 0
+    let bad_enum = protobuf.parse_proto("syntax = \"proto3\"; enum E { ONE = 1; }") ! { assert(false) return }
+    let caught_enum = false
+    bad_enum.validate() ! { assert(E is .syntax_error) ; caught_enum = true }
+    assert(caught_enum)
+
+    // Schema validation catches duplicate enum value without allow_alias
+    let dup_enum = protobuf.parse_proto("syntax = \"proto3\"; enum E { Z = 0; A = 1; B = 1; }") ! { assert(false) return }
+    let caught_dup_enum = false
+    dup_enum.validate() ! { assert(E is .syntax_error) ; caught_dup_enum = true }
+    assert(caught_dup_enum)
+}

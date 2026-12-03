@@ -248,11 +248,47 @@ class ProtoLexer {
                     'v' => buf.write_byte(0x0b)
                     'x', 'X' => {
                         let d1 = hex_val(this.advance())
-                        let d2 = hex_val(this.advance())
-                        if d1 < 0 || d2 < 0 {
+                        if d1 < 0 {
                             throw .syntax_error("Invalid hex escape sequence", this.pos, this.line, this.column)
                         }
-                        buf.write_byte(((d1 << 4) | d2).to(u8))
+                        let val = d1
+                        if !this.is_eof() {
+                            let d2 = hex_val(this.peek())
+                            if d2 >= 0 {
+                                this.advance()
+                                val = (d1 << 4) | d2
+                            }
+                        }
+                        buf.write_byte(val.to(u8))
+                    }
+                    'u' => {
+                        let cp = this.read_hex_digits(4) !>
+                        if cp >= 0xd800 && cp <= 0xdbff {
+                            // High surrogate: must be followed by \uXXXX low surrogate
+                            if this.peek() == '\\' && this.peek(1) == 'u' {
+                                this.advance()
+                                this.advance()
+                                let lo = this.read_hex_digits(4) !>
+                                if lo < 0xdc00 || lo > 0xdfff {
+                                    throw .syntax_error("Invalid UTF-16 low surrogate in \\u escape", this.pos, this.line, this.column)
+                                }
+                                let combined: u32 = 0x10000 + (((cp - 0xd800) << 10) | (lo - 0xdc00))
+                                write_utf8_codepoint(buf, combined)
+                            } else {
+                                throw .syntax_error("Unpaired UTF-16 high surrogate in \\u escape", this.pos, this.line, this.column)
+                            }
+                        } else if cp >= 0xdc00 && cp <= 0xdfff {
+                            throw .syntax_error("Unpaired UTF-16 low surrogate in \\u escape", this.pos, this.line, this.column)
+                        } else {
+                            write_utf8_codepoint(buf, cp)
+                        }
+                    }
+                    'U' => {
+                        let cp = this.read_hex_digits(8) !>
+                        if cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) {
+                            throw .syntax_error("Invalid Unicode code point in \\U escape", this.pos, this.line, this.column)
+                        }
+                        write_utf8_codepoint(buf, cp)
                     }
                     default => {
                         if esc >= '0' && esc <= '7' {
@@ -279,6 +315,23 @@ class ProtoLexer {
             }
         }
         throw .syntax_error("Unterminated string literal", start_off, start_line, start_col)
+    }
+
+    fn read_hex_digits(count: uint) u32 !Error {
+        let val: u32 = 0
+        let i: uint = 0
+        while i < count {
+            if this.is_eof() {
+                throw .syntax_error("Truncated Unicode escape sequence", this.pos, this.line, this.column)
+            }
+            let d = hex_val(this.advance())
+            if d < 0 {
+                throw .syntax_error("Invalid hex digit in Unicode escape sequence", this.pos, this.line, this.column)
+            }
+            val = (val << 4) | d.to(u32)
+            i += 1
+        }
+        return val
     }
 
     fn read_number(start_off: uint, start_line: uint, start_col: uint, doc: String) Token !Error {
@@ -333,6 +386,7 @@ class ProtoLexer {
 class ProtoParser {
     tokens: Array[Token]
     idx: uint (0)
+    depth: uint (0)
 
     static fn from_source(source: String) ProtoParser !Error {
         let lex = ProtoLexer.new(source)
@@ -515,6 +569,9 @@ class ProtoParser {
                 if need_space : buf.write_byte(' ')
                 buf.write_byte('{')
                 depth += 1
+                if depth > MAX_PARSE_DEPTH {
+                    throw .depth_limit("Aggregate option nesting depth exceeded limit of %{MAX_PARSE_DEPTH}", t.offset)
+                }
                 need_space = false
             } else if t.kind == TokenKind.rbrace {
                 depth -= 1
@@ -588,6 +645,9 @@ class ProtoParser {
         if v <= 0 || v > MAX_FIELD_NUMBER.to(i64) {
             throw .invalid_field_number("Field number %{v} out of valid range (1..%{MAX_FIELD_NUMBER})", tok.offset, tok.line, tok.column)
         }
+        if v >= 19000 && v <= 19999 {
+            throw .invalid_field_number("Field number %{v} is in the protobuf reserved range (19000..19999)", tok.offset, tok.line, tok.column)
+        }
         return v.to(u32)
     }
 
@@ -605,7 +665,11 @@ class ProtoParser {
             }
         } else {
             while true {
+                let start_tok = this.cur()
                 let start = this.parse_signed_i32() !>
+                if !is_enum && (start <= 0 || start > MAX_FIELD_NUMBER.to(i32)) {
+                    throw .invalid_field_number("Reserved field number %{start} out of valid range (1..%{MAX_FIELD_NUMBER})", start_tok.offset, start_tok.line, start_tok.column)
+                }
                 let end = start
                 if this.cur().kind == TokenKind.ident && this.cur().text == "to" {
                     this.next()
@@ -613,8 +677,15 @@ class ProtoParser {
                         this.next()
                         end = is_enum ? 2147483647 : MAX_FIELD_NUMBER.to(i32)
                     } else {
+                        let end_tok = this.cur()
                         end = this.parse_signed_i32() !>
+                        if !is_enum && (end <= 0 || end > MAX_FIELD_NUMBER.to(i32)) {
+                            throw .invalid_field_number("Reserved field number %{end} out of valid range (1..%{MAX_FIELD_NUMBER})", end_tok.offset, end_tok.line, end_tok.column)
+                        }
                     }
+                }
+                if end < start {
+                    throw .syntax_error("Reserved range end %{end} is less than start %{start}", start_tok.offset, start_tok.line, start_tok.column)
                 }
                 ranges.append(ReservedRange { start: start, end: end })
                 if this.cur().kind == TokenKind.comma {
@@ -686,7 +757,8 @@ class ProtoParser {
                 this.next()
                 continue
             }
-            if this.cur().kind == TokenKind.ident && this.cur().text == "option" && this.peek(1).kind != TokenKind.equals && this.peek(2).kind == TokenKind.equals {
+            let ot1 = this.peek(1)
+            if this.cur().kind == TokenKind.ident && this.cur().text == "option" && (ot1.kind == TokenKind.lparen || (ot1.kind == TokenKind.ident && (this.peek(2).kind == TokenKind.equals || this.peek(2).kind == TokenKind.dot))) {
                 oneof.options.append(this.parse_option_statement() !>)
                 continue
             }
@@ -742,8 +814,93 @@ class ProtoParser {
         }
     }
 
+    fn parse_extend() ExtendDescriptor !Error {
+        let kw = this.expect_keyword("extend") !>
+        let extendee = this.parse_qualified_name() !>
+        this.expect(TokenKind.lbrace, "'{'") !>
+
+        let ext = ExtendDescriptor {
+            extendee: extendee
+            doc: kw.doc
+        }
+
+        while this.cur().kind != TokenKind.rbrace && this.cur().kind != TokenKind.eof {
+            if this.cur().kind == TokenKind.semicolon {
+                this.next()
+                continue
+            }
+            let t = this.cur()
+            let t1 = this.peek(1)
+            let fdoc = t.doc
+            let label = FieldLabel.none
+            if t.kind == TokenKind.ident && (t.text == "repeated" || t.text == "optional" || t.text == "required") {
+                if t1.kind == TokenKind.dot || (t1.kind == TokenKind.ident && this.peek(2).kind != TokenKind.equals) {
+                    if t.text == "repeated" : label = FieldLabel.repeated
+                    else if t.text == "optional" : label = FieldLabel.optional
+                    this.next()
+                }
+            }
+            let type_name = this.parse_qualified_name() !>
+            let fname = this.expect_ident("extension field name") !>
+            this.expect(TokenKind.equals, "'='") !>
+            let fnum = this.parse_field_number() !>
+            let fopts = this.parse_field_options() !>
+            this.expect(TokenKind.semicolon, "';'") !>
+            ext.fields.append(FieldDescriptor {
+                name: fname.text
+                number: fnum
+                type_name: type_name
+                label: label
+                options: fopts
+                doc: fdoc
+            })
+        }
+
+        this.expect(TokenKind.rbrace, "'}'") !>
+        return ext
+    }
+
+    fn parse_extensions_range() !Error {
+        this.expect_keyword("extensions") !>
+        while true {
+            let start_tok = this.cur()
+            let start = this.parse_signed_i32() !>
+            if start <= 0 || start > MAX_FIELD_NUMBER.to(i32) {
+                throw .invalid_field_number("Extension field number %{start} out of valid range (1..%{MAX_FIELD_NUMBER})", start_tok.offset, start_tok.line, start_tok.column)
+            }
+            let end = start
+            if this.cur().kind == TokenKind.ident && this.cur().text == "to" {
+                this.next()
+                if this.cur().kind == TokenKind.ident && this.cur().text == "max" {
+                    this.next()
+                    end = MAX_FIELD_NUMBER.to(i32)
+                } else {
+                    let end_tok = this.cur()
+                    end = this.parse_signed_i32() !>
+                    if end <= 0 || end > MAX_FIELD_NUMBER.to(i32) {
+                        throw .invalid_field_number("Extension field number %{end} out of valid range (1..%{MAX_FIELD_NUMBER})", end_tok.offset, end_tok.line, end_tok.column)
+                    }
+                }
+            }
+            if end < start {
+                throw .syntax_error("Extensions range end %{end} is less than start %{start}", start_tok.offset, start_tok.line, start_tok.column)
+            }
+            if this.cur().kind == TokenKind.comma {
+                this.next()
+            } else {
+                break
+            }
+        }
+        let _ = this.parse_field_options() !>
+        this.expect(TokenKind.semicolon, "';'") !>
+    }
+
     fn parse_message() MessageDescriptor !Error {
         let kw = this.expect_keyword("message") !>
+        if this.depth >= MAX_PARSE_DEPTH {
+            throw .depth_limit("Message nesting depth exceeded limit of %{MAX_PARSE_DEPTH}", kw.offset)
+        }
+        this.depth += 1
         let name = this.expect_ident("message name") !>
         this.expect(TokenKind.lbrace, "'{'") !>
 
@@ -784,6 +941,14 @@ class ProtoParser {
                     this.parse_reserved(msg.reserved_ranges, msg.reserved_names, false) !>
                     continue
                 }
+                if t.text == "extend" && (t1.kind == TokenKind.ident || t1.kind == TokenKind.dot) && this.peek(2).kind != TokenKind.equals {
+                    msg.extensions.append(this.parse_extend() !>)
+                    continue
+                }
+                if t.text == "extensions" && t1.kind == TokenKind.int_lit {
+                    this.parse_extensions_range() !>
+                    continue
+                }
             }
 
             // Regular field: [repeated | optional] <type> <name> = <number> [options];
@@ -814,6 +979,7 @@ class ProtoParser {
         }
 
         this.expect(TokenKind.rbrace, "'}'") !>
+        this.depth -= 1
         return msg
     }
 
@@ -986,6 +1152,11 @@ class ProtoParser {
                 file.services.append(this.parse_service() !>)
                 continue
             }
+            if t.text == "extend" {
+                first_doc_consumed = true
+                file.extensions.append(this.parse_extend() !>)
+                continue
+            }
 
             throw .syntax_error("Unexpected top-level declaration '%{t.text}'", t.offset, t.line, t.column)
         }
@@ -1040,6 +1211,24 @@ fn clean_block_comment(raw: String) String {
     return out.join("\n")
 }
 
+fn write_utf8_codepoint(buf: ByteBuffer, cp: u32) {
+    if cp <= 0x7f {
+        buf.write_byte(cp.to(u8))
+    } else if cp <= 0x7ff {
+        buf.write_byte((0xc0 | (cp >> 6)).to(u8))
+        buf.write_byte((0x80 | (cp & 0x3f)).to(u8))
+    } else if cp <= 0xffff {
+        buf.write_byte((0xe0 | (cp >> 12)).to(u8))
+        buf.write_byte((0x80 | ((cp >> 6) & 0x3f)).to(u8))
+        buf.write_byte((0x80 | (cp & 0x3f)).to(u8))
+    } else {
+        buf.write_byte((0xf0 | (cp >> 18)).to(u8))
+        buf.write_byte((0x80 | ((cp >> 12) & 0x3f)).to(u8))
+        buf.write_byte((0x80 | ((cp >> 6) & 0x3f)).to(u8))
+        buf.write_byte((0x80 | (cp & 0x3f)).to(u8))
+    }
+}
+
 fn parse_proto_int(text: String, negative: bool, offset: uint, line: uint, column: uint) i64 !Error {
     let base: u64 = 10
     let start: uint = 0
@@ -1050,6 +1239,7 @@ fn parse_proto_int(text: String, negative: bool, offset: uint, line: uint, colum
         base = 8
         start = 1
     }
+    let max_mag: u64 = negative ? 9223372036854775808 : 9223372036854775807
     let acc: u64 = 0
     let i = start
     while i < text.bytes {
@@ -1058,11 +1248,15 @@ fn parse_proto_int(text: String, negative: bool, offset: uint, line: uint, colum
         if d < 0 || d.to(u64) >= base {
             throw .syntax_error("Invalid integer literal '%{text}'", offset, line, column)
         }
-        acc = acc * base + d.to(u64)
+        let d64 = d.to(u64)
+        if acc > (max_mag - d64) / base {
+            throw .syntax_error("Integer literal overflows 64-bit signed range: '%{text}'", offset, line, column)
+        }
+        acc = acc * base + d64
         i += 1
     }
     if negative {
-        if acc == 2147483648 : return -2147483648
+        if acc == 9223372036854775808 : return -9223372036854775807 - 1
         return -(acc.to(i64))
     }
     return acc.to(i64)

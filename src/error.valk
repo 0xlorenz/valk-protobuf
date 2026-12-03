@@ -1,6 +1,15 @@
 /// Maximum nested submessage depth allowed when decoding.
 + value MAX_DEPTH (100)
 
+/// Maximum nested message depth allowed when parsing `.proto` schemas.
++ value MAX_PARSE_DEPTH (100)
+
+/// Default maximum number of repeated/dynamic elements decoded by a `Reader` (`0` disables).
++ value DEFAULT_MAX_ELEMENTS (1000000)
+
+/// Default maximum byte length of a single length-delimited payload or framed message (`0` disables).
++ value DEFAULT_MAX_MESSAGE_BYTES (67108864)
+
 /// Thrown when encoding, decoding, or parsing Protocol Buffers data fails.
 ///
 /// - `truncated(message, offset)`: unexpected end of input while reading a wire value or payload.

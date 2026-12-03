@@ -37,6 +37,15 @@ jobs:
       - name: Run the tests
         run: make test
 
+      - name: Verify example builds and runs
+        run: make example
+
+      - name: Verify valk-protoc CLI builds
+        run: |
+          make cli
+          ./valk-protoc --help
+          rm -f valk-protoc
+
       - name: Check that the api docs match the source
         run: |
           make docs

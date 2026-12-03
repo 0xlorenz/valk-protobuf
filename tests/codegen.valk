@@ -295,3 +295,262 @@ service Echo {
     assert(code.contains("+ fn stream_in(options: ?grpc.CallOptions (null)) grpc.TypedClientStream[EchoRequest, EchoReply] !grpc.GrpcError {"))
     assert(code.contains("+ fn chat(options: ?grpc.CallOptions (null)) grpc.TypedClientStream[EchoRequest, EchoReply] !grpc.GrpcError {"))
 }
+
+test "End-to-end codegen: wire-type checks, packed=false, non-string maps, oneof helpers/merge, proto_size, unknown fields, JSON, and registry" {
+    let reg = protobuf.SchemaRegistry.new(true)
+
+    let shared_proto = "
+syntax = \"proto3\";
+package shared;
+
+enum Color {
+    COLOR_RED = 1;
+    COLOR_ZERO = 0;
+    COLOR_BLUE = 2;
+}
+"
+    let main_proto = "
+syntax = \"proto3\";
+package fulltest;
+
+import \"shared.proto\";
+import \"google/protobuf/timestamp.proto\";
+
+message union {
+    string label = 1;
+}
+
+message Sub {
+    string a = 1;
+    int32 b = 2;
+}
+
+message Complex {
+    int32 count = 1;
+    shared.Color color = 2;
+    repeated int32 unpacked_nums = 3 [packed = false];
+    map<bool, string> bool_map = 4;
+    map<uint32, int32> u32_map = 5;
+    map<sint32, string> s32_map = 6;
+    map<fixed64, Sub> f64_map = 7;
+    Sub merged_sub = 8;
+    oneof payload {
+        Sub sub_choice = 9;
+        string str_choice = 10;
+    }
+    google.protobuf.Timestamp ts = 11;
+    union kw_msg = 12;
+    bytes raw_data = 13;
+    int64 big_id = 14;
+}
+"
+    let shared_file = reg.add_source("shared.proto", shared_proto) ! { assert(false) return }
+    let main_file = reg.add_source("main.proto", main_proto) ! { assert(false) return }
+
+    let opts = protobuf.CodegenOptions {
+        registry: reg
+        preserve_unknown_fields: true
+        emit_json: true
+    }
+    let generated = protobuf.generate_valk_bundle(Array[protobuf.FileDescriptor]{ shared_file, main_file }, reg, opts)
+
+    let tmp_dir = "tests/tmp/e2e_advanced"
+    fs.create_dir_all(tmp_dir) ! { assert(false) return }
+    let valk_json = "{\n    \"src\": \".\",\n    \"dependencies\": {\n        \"protobuf\": {\n            \"src\": \"../../..\"\n        }\n    }\n}\n"
+    fs.write("%{tmp_dir}/valk.json", valk_json) ! { assert(false) return }
+    fs.write("%{tmp_dir}/generated.valk", generated) ! { assert(false) return }
+
+    let driver = "use protobuf
+
+fn main() {
+    // 1. Enum default picks value 0 (COLOR_ZERO), NOT index 0 (COLOR_RED)!
+    let def_c = Complex {}
+    assert(def_c.color == Color.COLOR_ZERO)
+    assert(def_c.proto_size() == 0)
+
+    // 2. Build Complex with non-string maps, packed=false, WKT Timestamp, keyword-escaped message, oneof helpers
+    let c = Complex {
+        count: 99
+        color: Color.COLOR_BLUE
+        unpacked_nums: Array[i32]{ 1, 2, 3 }
+        ts: protobuf.Timestamp { seconds: 1700000000, nanos: 250 }
+        kw_msg: union_ { label: \"escaped-type\" }
+        raw_data: \"binary-xyz\"
+        big_id: -9876543210123
+    }
+    c.bool_map.set(true, \"yes\")
+    c.bool_map.set(false, \"no\")
+    c.u32_map.set(42, -7)
+    c.s32_map.set(-15, \"neg\")
+    c.f64_map.set(0x1122334455667788, Sub { a: \"nested\", b: 88 })
+
+    // Oneof exclusivity helpers
+    c.set_str_choice(\"first\")
+    assert(isset(c.str_choice) && !isset(c.sub_choice))
+    c.set_sub_choice(Sub { a: \"oneof-a\", b: 12 })
+    assert(!isset(c.str_choice) && isset(c.sub_choice))
+
+    // Verify proto_size() EXACTLY equals encoded byte length!
+    let wire = c.to_proto_bytes()
+    assert(c.proto_size() == wire.bytes)
+
+    // Verify packed=false wrote 3 individual varint tags for field 3 (not a single WireType.len)
+    let r_check = protobuf.Reader.new(wire)
+    let f3_varint_count: uint = 0
+    while true {
+        let tag = (r_check.next_tag() ! panic(E.message)) ?! break
+        let fnum, wt = tag
+        if fnum == 3 {
+            assert(wt == protobuf.WireType.varint)
+            let _ = r_check.read_int32() ! panic(E.message)
+            f3_varint_count += 1
+        } else {
+            r_check.skip_field(wt) ! panic(E.message)
+        }
+    }
+    assert(f3_varint_count == 3)
+
+    // Zero-copy decode_proto_slice round-trip
+    let dec = Complex.decode_proto_slice(wire) ! panic(E.message)
+    assert(dec.count == 99)
+    assert(dec.color == Color.COLOR_BLUE)
+    assert(dec.unpacked_nums.length == 3)
+    assert((dec.bool_map.get(true) !? \"\") == \"yes\")
+    assert((dec.u32_map.get(42) !? 0) == -7)
+    assert((dec.s32_map.get(-15) !? \"\") == \"neg\")
+    let f64v = dec.f64_map.get(0x1122334455667788) ! panic(\"f64_map\")
+    assert(f64v.a == \"nested\" && f64v.b == 88)
+    let dts = dec.ts ?! panic(\"ts\")
+    assert(dts.seconds == 1700000000 && dts.nanos == 250)
+    let dkw = dec.kw_msg ?! panic(\"kw_msg\")
+    assert(dkw.label == \"escaped-type\")
+
+    // 3. Singular and oneof submessage merging on wire
+    let p1 = protobuf.Writer.new()
+    p1.write_string(1, \"part1\")
+    let p2 = protobuf.Writer.new()
+    p2.write_int32(2, 555)
+    let mw = protobuf.Writer.new()
+    mw.write_message_bytes(8, p1.buffer)
+    mw.write_message_bytes(8, p2.buffer)
+    mw.write_message_bytes(9, p1.buffer)
+    mw.write_message_bytes(9, p2.buffer)
+    mw.write_string(777, \"preserved-unknown\")
+    let mwire = mw.into_bytes()
+
+    let mdec = Complex.decode_proto_slice(mwire) ! panic(E.message)
+    let ms = mdec.merged_sub ?! panic(\"merged_sub\")
+    assert(ms.a == \"part1\" && ms.b == 555)
+    let os = mdec.sub_choice ?! panic(\"sub_choice\")
+    assert(os.a == \"part1\" && os.b == 555)
+
+    // Unknown field preservation across re-encode!
+    assert(mdec.unknown_fields.length > 0)
+    let reenc = mdec.to_proto_bytes()
+    assert(mdec.proto_size() == reenc.bytes)
+    let mdec2 = Complex.decode_proto_slice(reenc) ! panic(E.message)
+    assert(mdec2.unknown_fields.length == mdec.unknown_fields.length)
+
+    // 4. Wire-type mismatch errors in generated merge_proto_reader!
+    let bad_scalar = protobuf.Writer.new()
+    bad_scalar.write_string(1, \"wrong-wt\")
+    let got_m1 = false
+    Complex.decode_proto_slice(bad_scalar.into_bytes()) ! { assert(E is .wire_type_mismatch) ; got_m1 = true }
+    assert(got_m1)
+
+    let bad_map = protobuf.Writer.new()
+    bad_map.write_int32(4, 123)
+    let got_m2 = false
+    Complex.decode_proto_slice(bad_map.into_bytes()) ! { assert(E is .wire_type_mismatch) ; got_m2 = true }
+    assert(got_m2)
+
+    let bad_map_key = protobuf.Writer.new()
+    let em = bad_map_key.begin_len_delimited(4)
+    bad_map_key.write_string(1, \"not-a-bool-varint\")
+    bad_map_key.end_len_delimited(em)
+    let got_m3 = false
+    Complex.decode_proto_slice(bad_map_key.into_bytes()) ! { assert(E is .wire_type_mismatch) ; got_m3 = true }
+    assert(got_m3)
+
+    let bad_rep = protobuf.Writer.new()
+    bad_rep.write_fixed32(3, 123)
+    let got_m4 = false
+    Complex.decode_proto_slice(bad_rep.into_bytes()) ! { assert(E is .wire_type_mismatch) ; got_m4 = true }
+    assert(got_m4)
+
+    // 5. Generated canonical JSON round-trip (including WKT Timestamp!)
+    let jtxt = c.to_json()
+    assert(jtxt.contains(\"\\\"color\\\":\\\"COLOR_BLUE\\\"\"))
+    assert(jtxt.contains(\"\\\"bigId\\\":\\\"-9876543210123\\\"\"))
+    assert(jtxt.contains(\"\\\"ts\\\":\\\"2023-\"))
+    let jdec = Complex.from_json(jtxt) ! panic(E.message)
+    assert(jdec.count == 99 && jdec.color == Color.COLOR_BLUE && jdec.big_id == -9876543210123)
+    assert(jdec.raw_data == \"binary-xyz\")
+    assert((jdec.bool_map.get(true) !? \"\") == \"yes\")
+    let jsub = jdec.sub_choice ?! panic(\"jsub\")
+    assert(jsub.a == \"oneof-a\" && jsub.b == 12)
+    let jts = jdec.ts ?! panic(\"jts\")
+    assert(jts.seconds == 1700000000 && jts.nanos == 250)
+}
+"
+    fs.write("%{tmp_dir}/main.valk", driver) ! { assert(false) return }
+
+    let lint_code, lint_out = core.exec("valk build %{tmp_dir} --lint --deny-warnings")
+    if lint_code != 0 {
+        println("Advanced generated code failed lint:\n%{lint_out}")
+        assert(false)
+        return
+    }
+
+    let run_code, run_out = core.exec("valk build %{tmp_dir} --run")
+    if run_code != 0 {
+        println("Advanced generated code failed run:\n%{run_out}")
+        assert(false)
+        return
+    }
+
+    fs.delete_all(tmp_dir) _
+}
+
+test "valk-protoc CLI end-to-end with -I multi-file imports, --bundle, --validate, --preserve-unknown, --json" {
+    let tmp_dir = "tests/tmp/cli_e2e"
+    fs.create_dir_all("%{tmp_dir}/protos/common") ! { assert(false) return }
+    fs.create_dir_all("%{tmp_dir}/out_proj") ! { assert(false) return }
+
+    fs.write("%{tmp_dir}/protos/common/status.proto", "syntax = \"proto3\";\npackage common;\nenum Status { STATUS_UNKNOWN = 0; STATUS_OK = 1; }\n") ! { assert(false) return }
+    fs.write("%{tmp_dir}/protos/api.proto", "syntax = \"proto3\";\npackage api;\nimport \"common/status.proto\";\nimport \"google/protobuf/timestamp.proto\";\nmessage Response { common.Status status = 1; google.protobuf.Timestamp at = 2; }\n") ! { assert(false) return }
+
+    let cli_bin = "%{tmp_dir}/valk-protoc"
+    let bcode, bout = core.exec("valk build ./cmd -o %{cli_bin}")
+    if bcode != 0 {
+        println("CLI build failed:\n%{bout}")
+        assert(false)
+        return
+    }
+
+    let rcode, rout = core.exec("%{cli_bin} -I %{tmp_dir}/protos --bundle --validate --preserve-unknown %{tmp_dir}/protos/api.proto -o %{tmp_dir}/out_proj/api.valk")
+    if rcode != 0 {
+        println("CLI execution failed:\n%{rout}")
+        assert(false)
+        return
+    }
+
+    let valk_json = "{\n    \"src\": \".\",\n    \"dependencies\": {\n        \"protobuf\": {\n            \"src\": \"../../../..\"\n        }\n    }\n}\n"
+    fs.write("%{tmp_dir}/out_proj/valk.json", valk_json) ! { assert(false) return }
+    fs.write("%{tmp_dir}/out_proj/main.valk", "use protobuf\nfn main() {\n    let r = Response { status: Status.STATUS_OK, at: protobuf.Timestamp { seconds: 42 } }\n    let dec = Response.decode_proto_slice(r.to_proto_bytes()) ! panic(E.message)\n    assert(dec.status == Status.STATUS_OK)\n    let ts = dec.at ?! panic(\"ts\")\n    assert(ts.seconds == 42)\n}\n") ! { assert(false) return }
+
+    let lcode, lout = core.exec("valk build %{tmp_dir}/out_proj --lint --deny-warnings")
+    if lcode != 0 {
+        println("CLI output failed lint:\n%{lout}")
+        assert(false)
+        return
+    }
+    let ecode, eout = core.exec("valk build %{tmp_dir}/out_proj --run")
+    if ecode != 0 {
+        println("CLI output failed run:\n%{eout}")
+        assert(false)
+        return
+    }
+
+    fs.delete_all(tmp_dir) _
+}
