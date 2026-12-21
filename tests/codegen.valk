@@ -119,7 +119,7 @@ fn main() {
     let opt_bytes = opt_zero.to_proto_bytes()
     assert(opt_bytes.bytes > 0)
     let opt_dec = User.decode_proto(opt_bytes) ! panic(E.message)
-    let got_age = opt_dec.age ?! panic(\"age should be present\")
+    let got_age = opt_dec.age ?? panic(\"age should be present\")
     assert(got_age == 0)
 
     // 3. Full round-trip with every feature
@@ -165,21 +165,21 @@ fn main() {
     assert(dec.role == Role.ROLE_NEGATIVE)
     assert((dec.age ?? -1) == 31)
     assert(dec.flags.length == 4)
-    assert((dec.flags.get(0) !? 0) == 1)
-    assert((dec.flags.get(1) !? 0) == -2)
-    assert((dec.flags.get(2) !? 0) == 300)
-    assert((dec.flags.get(3) !? 0) == 777)
+    assert((dec.flags.get(0) ! 0) == 1)
+    assert((dec.flags.get(1) ! 0) == -2)
+    assert((dec.flags.get(2) ! 0) == 300)
+    assert((dec.flags.get(3) ! 0) == 777)
     assert(dec.roles.length == 2)
-    assert((dec.roles.get(0) !? Role.ROLE_UNSPECIFIED) == Role.ROLE_MEMBER)
-    assert((dec.roles.get(1) !? Role.ROLE_UNSPECIFIED) == Role.ROLE_ADMIN)
-    assert(dec.nicknames.length == 2 && (dec.nicknames.get(1) !? \"\") == \"ace\")
+    assert((dec.roles.get(0) ! Role.ROLE_UNSPECIFIED) == Role.ROLE_MEMBER)
+    assert((dec.roles.get(1) ! Role.ROLE_UNSPECIFIED) == Role.ROLE_ADMIN)
+    assert(dec.nicknames.length == 2 && (dec.nicknames.get(1) ! \"\") == \"ace\")
     assert(dec.addresses.length == 2)
     let a0 = dec.addresses.get(0) ! panic(\"addr0\")
     assert(a0.city == \"Amsterdam\" && a0.zip == 1012 && a0.kind == User_Address_Type.TYPE_HOME)
-    let p = dec.primary ?! panic(\"primary\")
+    let p = dec.primary ?? panic(\"primary\")
     assert(p.city == \"Amsterdam\")
-    assert((dec.stats.get(\"logins\") !? -1) == 42)
-    assert((dec.stats.get(\"alerts\") !? -1) == 0)
+    assert((dec.stats.get(\"logins\") ! -1) == 42)
+    assert((dec.stats.get(\"alerts\") ! -1) == 0)
     let d100 = dec.directory.get(100) ! panic(\"dir100\")
     assert(d100.city == \"Utrecht\" && d100.kind == User_Address_Type.TYPE_OFFICE)
     assert(!isset(dec.password_hash))
@@ -398,7 +398,7 @@ fn main() {
     let r_check = protobuf.Reader.new(wire)
     let f3_varint_count: uint = 0
     while true {
-        let tag = (r_check.next_tag() ! panic(E.message)) ?! break
+        let tag = (r_check.next_tag() ! panic(E.message)) ?? break
         let fnum, wt = tag
         if fnum == 3 {
             assert(wt == protobuf.WireType.varint)
@@ -415,14 +415,14 @@ fn main() {
     assert(dec.count == 99)
     assert(dec.color == Color.COLOR_BLUE)
     assert(dec.unpacked_nums.length == 3)
-    assert((dec.bool_map.get(true) !? \"\") == \"yes\")
-    assert((dec.u32_map.get(42) !? 0) == -7)
-    assert((dec.s32_map.get(-15) !? \"\") == \"neg\")
+    assert((dec.bool_map.get(true) ! \"\") == \"yes\")
+    assert((dec.u32_map.get(42) ! 0) == -7)
+    assert((dec.s32_map.get(-15) ! \"\") == \"neg\")
     let f64v = dec.f64_map.get(0x1122334455667788) ! panic(\"f64_map\")
     assert(f64v.a == \"nested\" && f64v.b == 88)
-    let dts = dec.ts ?! panic(\"ts\")
+    let dts = dec.ts ?? panic(\"ts\")
     assert(dts.seconds == 1700000000 && dts.nanos == 250)
-    let dkw = dec.kw_msg ?! panic(\"kw_msg\")
+    let dkw = dec.kw_msg ?? panic(\"kw_msg\")
     assert(dkw.label == \"escaped-type\")
 
     // 3. Singular and oneof submessage merging on wire
@@ -439,9 +439,9 @@ fn main() {
     let mwire = mw.into_bytes()
 
     let mdec = Complex.decode_proto_slice(mwire) ! panic(E.message)
-    let ms = mdec.merged_sub ?! panic(\"merged_sub\")
+    let ms = mdec.merged_sub ?? panic(\"merged_sub\")
     assert(ms.a == \"part1\" && ms.b == 555)
-    let os = mdec.sub_choice ?! panic(\"sub_choice\")
+    let os = mdec.sub_choice ?? panic(\"sub_choice\")
     assert(os.a == \"part1\" && os.b == 555)
 
     // Unknown field preservation across re-encode!
@@ -486,10 +486,10 @@ fn main() {
     let jdec = Complex.from_json(jtxt) ! panic(E.message)
     assert(jdec.count == 99 && jdec.color == Color.COLOR_BLUE && jdec.big_id == -9876543210123)
     assert(jdec.raw_data == \"binary-xyz\")
-    assert((jdec.bool_map.get(true) !? \"\") == \"yes\")
-    let jsub = jdec.sub_choice ?! panic(\"jsub\")
+    assert((jdec.bool_map.get(true) ! \"\") == \"yes\")
+    let jsub = jdec.sub_choice ?? panic(\"jsub\")
     assert(jsub.a == \"oneof-a\" && jsub.b == 12)
-    let jts = jdec.ts ?! panic(\"jts\")
+    let jts = jdec.ts ?? panic(\"jts\")
     assert(jts.seconds == 1700000000 && jts.nanos == 250)
 }
 "
@@ -537,7 +537,7 @@ test "valk-protoc CLI end-to-end with -I multi-file imports, --bundle, --validat
 
     let valk_json = "{\n    \"src\": \".\",\n    \"dependencies\": {\n        \"protobuf\": {\n            \"src\": \"../../../..\"\n        }\n    }\n}\n"
     fs.write("%{tmp_dir}/out_proj/valk.json", valk_json) ! { assert(false) return }
-    fs.write("%{tmp_dir}/out_proj/main.valk", "use protobuf\nfn main() {\n    let r = Response { status: Status.STATUS_OK, at: protobuf.Timestamp { seconds: 42 } }\n    let dec = Response.decode_proto_slice(r.to_proto_bytes()) ! panic(E.message)\n    assert(dec.status == Status.STATUS_OK)\n    let ts = dec.at ?! panic(\"ts\")\n    assert(ts.seconds == 42)\n}\n") ! { assert(false) return }
+    fs.write("%{tmp_dir}/out_proj/main.valk", "use protobuf\nfn main() {\n    let r = Response { status: Status.STATUS_OK, at: protobuf.Timestamp { seconds: 42 } }\n    let dec = Response.decode_proto_slice(r.to_proto_bytes()) ! panic(E.message)\n    assert(dec.status == Status.STATUS_OK)\n    let ts = dec.at ?? panic(\"ts\")\n    assert(ts.seconds == 42)\n}\n") ! { assert(false) return }
 
     let lcode, lout = core.exec("valk build %{tmp_dir}/out_proj --lint --deny-warnings")
     if lcode != 0 {

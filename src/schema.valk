@@ -96,7 +96,7 @@
             throw .syntax_error("Enum '%{this.name}' must define at least one value", 0, 0, 0)
         }
         if is_proto3 {
-            let first = this.values.get(0) !? EnumValueDescriptor { name: "", number: -1 }
+            let first = this.values.get(0) ! EnumValueDescriptor { name: "", number: -1 }
             if first.number != 0 {
                 throw .syntax_error("First value '%{first.name}' of proto3 enum '%{this.name}' must have number 0 (got %{first.number})", 0, 0, 0)
             }
@@ -500,7 +500,7 @@ fn join_scope_segments(scope: Array[String], count: uint) String {
     let i: uint = 0
     while i < count {
         if i > 0 : buf.write_byte('.')
-        let seg = scope.get(i) !? ""
+        let seg = scope.get(i) ! ""
         buf.write(seg)
         i += 1
     }

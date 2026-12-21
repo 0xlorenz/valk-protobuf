@@ -29,7 +29,7 @@ fn main(args: Array[String]) i32 {
 
     let i: uint = 1
     while i < args.length {
-        let arg = args.get(i) !? ""
+        let arg = args.get(i) ! ""
         if arg == "-h" || arg == "--help" {
             print_usage()
             return 0
@@ -40,7 +40,7 @@ fn main(args: Array[String]) i32 {
                 println("Error: missing directory path after %{arg}")
                 return 1
             }
-            include_paths.append(args.get(i) !? "")
+            include_paths.append(args.get(i) ! "")
             i += 1
             continue
         }
@@ -55,7 +55,7 @@ fn main(args: Array[String]) i32 {
                 println("Error: missing output path after %{arg}")
                 return 1
             }
-            output_path = args.get(i) !? ""
+            output_path = args.get(i) ! ""
             i += 1
             continue
         }
@@ -65,7 +65,7 @@ fn main(args: Array[String]) i32 {
                 println("Error: missing module name after --import")
                 return 1
             }
-            opts.protobuf_import = args.get(i) !? "protobuf"
+            opts.protobuf_import = args.get(i) ! "protobuf"
             i += 1
             continue
         }
@@ -100,7 +100,7 @@ fn main(args: Array[String]) i32 {
                 println("Error: missing module name after --grpc-import")
                 return 1
             }
-            opts.grpc_import = args.get(i) !? "grpc"
+            opts.grpc_import = args.get(i) ! "grpc"
             i += 1
             continue
         }
@@ -156,8 +156,8 @@ fn main(args: Array[String]) i32 {
         let bundled = Array[protobuf.FileDescriptor]{}
         let idx: uint = 0
         while idx < reg.files.length {
-            let fp = reg.file_paths.get(idx) !? ""
-            let fd = reg.files.get(idx) !? protobuf.FileDescriptor {}
+            let fp = reg.file_paths.get(idx) ! ""
+            let fd = reg.files.get(idx) ! protobuf.FileDescriptor {}
             if !protobuf.is_well_known_proto(fp) || input_paths.contains(fp) {
                 bundled.append(fd)
             }
@@ -167,7 +167,7 @@ fn main(args: Array[String]) i32 {
     }
 
     let generated = emit_files.length == 1
-        ? protobuf.generate_valk(emit_files.get(0) !? protobuf.FileDescriptor {}, opts)
+        ? protobuf.generate_valk(emit_files.get(0) ! protobuf.FileDescriptor {}, opts)
         : protobuf.generate_valk_bundle(emit_files, reg, opts)
 
     if output_path.bytes > 0 {

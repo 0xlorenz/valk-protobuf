@@ -36,8 +36,8 @@ message Task {
 "
 
     let file = protobuf.parse_proto(schema) ! { assert(false) return }
-    let task_desc = file.find_message("Task") ?! { assert(false) return }
-    let tag_desc = file.find_message("Tag") ?! { assert(false) return }
+    let task_desc = file.find_message("Task") ?? { assert(false) return }
+    let tag_desc = file.find_message("Tag") ?? { assert(false) return }
 
     let msg = protobuf.DynamicMessage.new(task_desc, file)
     msg.set_int32("id", 77)
@@ -111,14 +111,14 @@ message Task {
 
     let tags = decoded.get_list("tags")
     assert(tags.length == 2)
-    let dt1 = (tags.get(0) ! { assert(false) return }).message_value ?! { assert(false) return }
+    let dt1 = (tags.get(0) ! { assert(false) return }).message_value ?? { assert(false) return }
     assert(dt1.get_string("key") == "env" && dt1.get_string("val") == "prod")
 
-    let counts = decoded.get("counts") ?! { assert(false) return }
-    assert((counts.map_get_string("alpha") ?! { assert(false) return }).int32_value == 5)
-    assert((counts.map_get_string("beta") ?! { assert(false) return }).int32_value == 9)
+    let counts = decoded.get("counts") ?? { assert(false) return }
+    assert((counts.map_get_string("alpha") ?? { assert(false) return }).int32_value == 5)
+    assert((counts.map_get_string("beta") ?? { assert(false) return }).int32_value == 9)
 
-    let dp = decoded.get_message("primary_tag") ?! { assert(false) return }
+    let dp = decoded.get_message("primary_tag") ?? { assert(false) return }
     assert(dp.get_string("key") == "main" && dp.get_string("val") == "yes")
 
     assert(!decoded.has("note"))
@@ -133,7 +133,7 @@ message Nums {
 }
 "
     let file = protobuf.parse_proto(schema) ! { assert(false) return }
-    let desc = file.find_message("Nums") ?! { assert(false) return }
+    let desc = file.find_message("Nums") ?? { assert(false) return }
 
     // Write unpacked repeated int32 (3 separate field 1 varints)
     let w = protobuf.Writer.new()
@@ -162,7 +162,7 @@ message Outer {
 }
 "
     let file = protobuf.parse_proto(schema) ! { assert(false) return }
-    let outer_desc = file.find_message("Outer") ?! { assert(false) return }
+    let outer_desc = file.find_message("Outer") ?? { assert(false) return }
 
     // Wire has two separate Inner submessages (first sets a, second sets b) -> must merge!
     let part1 = protobuf.Writer.new()
@@ -185,13 +185,13 @@ message Outer {
     w.write_message_bytes(2, e2.buffer)
 
     let decoded = protobuf.DynamicMessage.decode(outer_desc, w.into_bytes(), file) ! { assert(false) return }
-    let inner = decoded.get_message("inner") ?! { assert(false) return }
+    let inner = decoded.get_message("inner") ?? { assert(false) return }
     assert(inner.get_string("a") == "from-first")
     assert(inner.get_int32("b") == 99)
 
-    let kv = decoded.get("kv") ?! { assert(false) return }
+    let kv = decoded.get("kv") ?? { assert(false) return }
     assert(kv.map_value.length == 1)
-    assert((kv.map_get_string("k") ?! { assert(false) return }).int32_value == 200)
+    assert((kv.map_get_string("k") ?? { assert(false) return }).int32_value == 200)
 }
 
 test "DynamicMessage reports wire type mismatch and unknown types" {
@@ -203,7 +203,7 @@ message Msg {
 }
 "
     let file = protobuf.parse_proto(schema) ! { assert(false) return }
-    let desc = file.find_message("Msg") ?! { assert(false) return }
+    let desc = file.find_message("Msg") ?? { assert(false) return }
 
     // Wire type mismatch: string written for int32 field 1
     let w1 = protobuf.Writer.new()
@@ -254,7 +254,7 @@ message Outer {
 }
 "
     let file = protobuf.parse_proto(schema) ! { assert(false) return }
-    let inner_desc = file.find_message("Outer.Inner") ?! { assert(false) return }
+    let inner_desc = file.find_message("Outer.Inner") ?? { assert(false) return }
 
     // 1. Sibling nested message + enum resolution & oneof message merge across 2 wire occurrences
     let part1 = protobuf.Writer.new()
@@ -289,20 +289,20 @@ message Outer {
         return
     }
 
-    let sref = dec.get_message("sibling_ref") ?! { assert(false) return }
+    let sref = dec.get_message("sibling_ref") ?? { assert(false) return }
     assert(sref.get_string("a") == "first")
     assert(dec.get_enum("sibling_enum") == 1)
 
     // Oneof message merged both occurrences!
-    let oh = dec.get_message("opt_helper") ?! { assert(false) return }
+    let oh = dec.get_message("opt_helper") ?? { assert(false) return }
     assert(oh.get_string("a") == "first" && oh.get_int32("b") == 42)
 
     // Map omitted value is a DynamicMessage (not enum 0), and repeated value merged!
-    let helpers = dec.get("helpers") ?! { assert(false) return }
-    let mv_empty = helpers.map_get_string("empty_val") ?! { assert(false) return }
+    let helpers = dec.get("helpers") ?? { assert(false) return }
+    let mv_empty = helpers.map_get_string("empty_val") ?? { assert(false) return }
     assert(mv_empty.kind == protobuf.DynamicKind.message_val && isset(mv_empty.message_value))
-    let mv_merged = helpers.map_get_string("merged_val") ?! { assert(false) return }
-    let mm = mv_merged.message_value ?! { assert(false) return }
+    let mv_merged = helpers.map_get_string("merged_val") ?? { assert(false) return }
+    let mm = mv_merged.message_value ?? { assert(false) return }
     assert(mm.get_string("a") == "first" && mm.get_int32("b") == 42)
 
     // 2. Packed repeated scalar at depth == max_depth must NOT trigger .depth_limit!
@@ -337,7 +337,7 @@ message Outer {
 }
 "
     let file = protobuf.parse_proto(schema) ! { assert(false) return }
-    let outer_desc = file.find_message("Outer") ?! { assert(false) return }
+    let outer_desc = file.find_message("Outer") ?? { assert(false) return }
 
     let inner_w = protobuf.Writer.new()
     inner_w.write_string(1, "ok")
@@ -358,7 +358,7 @@ message Outer {
     let found_outer_99 = false
     let found_inner_88 = false
     while true {
-        let tag = (r.next_tag() ! { assert(false) return }) ?! break
+        let tag = (r.next_tag() ! { assert(false) return }) ?? break
         let num, wt = tag
         if num == 99 {
             assert((r.read_string() ! { assert(false) return }) == "unknown-outer")
@@ -366,7 +366,7 @@ message Outer {
         } else if num == 2 {
             let sr = r.read_submessage() ! { assert(false) return }
             while true {
-                let st = (sr.next_tag() ! { assert(false) return }) ?! break
+                let st = (sr.next_tag() ! { assert(false) return }) ?? break
                 let snum, swt = st
                 if snum == 88 {
                     assert((sr.read_int32() ! { assert(false) return }) == 999)

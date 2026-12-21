@@ -43,7 +43,7 @@ test "Well-Known Types wire encoding, Timestamp RFC 3339, Duration strings, Any,
     let fm_wire = fm.to_proto_bytes()
     assert(fm_wire.bytes == fm.proto_size())
     let fm_dec = protobuf.FieldMask.decode_proto(fm_wire) ! { assert(false) return }
-    assert(fm_dec.paths.length == 2 && (fm_dec.paths.get(1) !? "") == "user.email")
+    assert(fm_dec.paths.length == 2 && (fm_dec.paths.get(1) ! "") == "user.email")
 }
 
 test "SchemaRegistry resolves multi-file imports, Well-Known Types, and validates cross-file refs" {
@@ -88,9 +88,9 @@ message Event {
     }
 
     // DynamicMessage using SchemaRegistry encodes/decodes imported messages, imported enums, and WKT!
-    let ev_desc = reg.find_message("app.v1.Event") ?! { assert(false) return }
-    let meta_desc = reg.find_message("common.v1.Metadata") ?! { assert(false) return }
-    let ts_desc = reg.find_message("google.protobuf.Timestamp") ?! { assert(false) return }
+    let ev_desc = reg.find_message("app.v1.Event") ?? { assert(false) return }
+    let meta_desc = reg.find_message("common.v1.Metadata") ?? { assert(false) return }
+    let ts_desc = reg.find_message("google.protobuf.Timestamp") ?? { assert(false) return }
 
     let ev = protobuf.DynamicMessage.new(ev_desc, app_file, reg)
     ev.set_string("id", "ev-1")
@@ -113,9 +113,9 @@ message Event {
     }
     assert(dec.get_string("id") == "ev-1")
     assert(dec.get_enum("severity") == 2)
-    let dm = dec.get_message("meta") ?! { assert(false) return }
+    let dm = dec.get_message("meta") ?? { assert(false) return }
     assert(dm.get_string("source") == "worker-3")
-    let dts = dec.get_message("created_at") ?! { assert(false) return }
+    let dts = dec.get_message("created_at") ?? { assert(false) return }
     assert(dts.get_int64("seconds") == 1700000000 && dts.get_int32("nanos") == 500000000)
 
     // load_file from disk with include paths
@@ -187,7 +187,7 @@ message Record {
 }
 "
     let file = reg.add_source("record.proto", schema) ! { assert(false) return }
-    let rec_desc = reg.find_message("jdemo.Record") ?! { assert(false) return }
+    let rec_desc = reg.find_message("jdemo.Record") ?? { assert(false) return }
 
     let input_json = "{
         \"userId\": \"-9007199254740993\",
@@ -222,13 +222,13 @@ message Record {
     assert(msg.get_list("lucky_numbers").length == 3)
     assert(msg.get_string("note_text") == "hello-json")
 
-    let ts = msg.get_message("created_at") ?! { assert(false) return }
+    let ts = msg.get_message("created_at") ?? { assert(false) return }
     assert(ts.get_int64("seconds") > 0)
-    let ttl = msg.get_message("ttl") ?! { assert(false) return }
+    let ttl = msg.get_message("ttl") ?? { assert(false) return }
     assert(ttl.get_int64("seconds") == 30 && ttl.get_int32("nanos") == 500000000)
-    let lbl = msg.get_message("label") ?! { assert(false) return }
+    let lbl = msg.get_message("label") ?? { assert(false) return }
     assert(lbl.get_string("value") == "wrapped-str")
-    let fm = msg.get_message("update_mask") ?! { assert(false) return }
+    let fm = msg.get_message("update_mask") ?? { assert(false) return }
     assert(fm.get_list("paths").length == 2)
     assert((fm.get_list("paths").get(0) ! { assert(false) return }).string_value == "display_name")
 

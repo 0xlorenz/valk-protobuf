@@ -540,7 +540,7 @@ fn dynamic_from_json_value(
         }
 
         if field.is_oneof {
-            let prev = seen_oneofs.get(field.oneof_name) !? ""
+            let prev = seen_oneofs.get(field.oneof_name) ! ""
             if prev.bytes > 0 && prev != field.name {
                 throw .invalid_value("Multiple fields set for oneof '%{field.oneof_name}' in JSON", 0)
             }
@@ -583,13 +583,13 @@ fn wkt_value_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) 
         String as s => msg.set_string("string_value", s)
         Array[json.Value] as _ => {
             let ld, lf = msg.resolve_message_with_file("ListValue")
-            let ldesc = ld ?! throw .unknown_type("Missing google.protobuf.ListValue descriptor", 0)
+            let ldesc = ld ?? throw .unknown_type("Missing google.protobuf.ListValue descriptor", 0)
             let lv = wkt_list_value_from_json(DynamicMessage.new(ldesc, lf, msg.registry), val, opts) !>
             msg.set_message("list_value", lv)
         }
         Map[json.Value] as _ => {
             let sd, sf = msg.resolve_message_with_file("Struct")
-            let sdesc = sd ?! throw .unknown_type("Missing google.protobuf.Struct descriptor", 0)
+            let sdesc = sd ?? throw .unknown_type("Missing google.protobuf.Struct descriptor", 0)
             let sv = wkt_struct_from_json(DynamicMessage.new(sdesc, sf, msg.registry), val, opts) !>
             msg.set_message("struct_value", sv)
         }
@@ -600,7 +600,7 @@ fn wkt_value_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) 
 fn wkt_list_value_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) DynamicMessage !Error {
     let arr = val.array_value() ! throw .invalid_value("Expected JSON array for google.protobuf.ListValue", 0)
     let vd, vf = msg.resolve_message_with_file("Value")
-    let vdesc = vd ?! throw .unknown_type("Missing google.protobuf.Value descriptor", 0)
+    let vdesc = vd ?? throw .unknown_type("Missing google.protobuf.Value descriptor", 0)
     let items = Array[DynamicValue]{}
     each arr as item {
         let vm = wkt_value_from_json(DynamicMessage.new(vdesc, vf, msg.registry), item, opts) !>
@@ -613,7 +613,7 @@ fn wkt_list_value_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOpti
 fn wkt_struct_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) DynamicMessage !Error {
     let obj = val.object_value() ! throw .invalid_value("Expected JSON object for google.protobuf.Struct", 0)
     let vd, vf = msg.resolve_message_with_file("Value")
-    let vdesc = vd ?! throw .unknown_type("Missing google.protobuf.Value descriptor", 0)
+    let vdesc = vd ?? throw .unknown_type("Missing google.protobuf.Value descriptor", 0)
     each obj as v, k {
         let vm = wkt_value_from_json(DynamicMessage.new(vdesc, vf, msg.registry), v, opts) !>
         msg.set_map_entry("fields", DynamicValue.from_string(k), DynamicValue.from_message(vm))

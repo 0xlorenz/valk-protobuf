@@ -153,13 +153,13 @@ test "ZigZag encoding and decoding (sint32 and sint64)" {
     let bytes = w.into_bytes()
     let r = protobuf.Reader.new(bytes)
 
-    let t1 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t1 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f1, wt1 = t1
     assert(f1 == 1 && wt1 == protobuf.WireType.varint)
     let v1 = r.read_sint32() ! { assert(false) return }
     assert(v1 == -42)
 
-    let t2 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t2 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f2, wt2 = t2
     assert(f2 == 2 && wt2 == protobuf.WireType.varint)
     let v2 = r.read_sint64() ! { assert(false) return }
@@ -195,37 +195,37 @@ test "Fixed32, fixed64, float and double IEEE-754 wire encoding" {
     let bytes = w.into_bytes()
     let r = protobuf.Reader.new(bytes)
 
-    let t1 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t1 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f1, wt1 = t1
     assert(f1 == 1 && wt1 == protobuf.WireType.fixed32)
     assert((r.read_fixed32() ! { assert(false) return }) == 0x12345678)
 
-    let t2 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t2 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f2, wt2 = t2
     assert(f2 == 2 && wt2 == protobuf.WireType.fixed32)
     assert((r.read_sfixed32() ! { assert(false) return }) == -123456)
 
-    let t3 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t3 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f3, wt3 = t3
     assert(f3 == 3 && wt3 == protobuf.WireType.fixed64)
     assert((r.read_fixed64() ! { assert(false) return }) == 0x0102030405060708)
 
-    let t4 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t4 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f4, wt4 = t4
     assert(f4 == 4 && wt4 == protobuf.WireType.fixed64)
     assert((r.read_sfixed64() ! { assert(false) return }) == -9876543210123)
 
-    let t5 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t5 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f5, wt5 = t5
     assert(f5 == 5 && wt5 == protobuf.WireType.fixed32)
     assert((r.read_float() ! { assert(false) return }) == 1.0)
 
-    let t6 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t6 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f6, wt6 = t6
     assert(f6 == 6 && wt6 == protobuf.WireType.fixed32)
     assert((r.read_float() ! { assert(false) return }) == -3.5)
 
-    let t7 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t7 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f7, wt7 = t7
     assert(f7 == 7 && wt7 == protobuf.WireType.fixed64)
     assert((r.read_double() ! { assert(false) return }) == 3.141592653589793)
@@ -247,44 +247,44 @@ test "Packed repeated fields and empty packed omission" {
     let bytes = w.into_bytes()
     let r = protobuf.Reader.new(bytes)
 
-    let t1 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t1 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f1, wt1 = t1
     assert(f1 == 1 && wt1 == protobuf.WireType.len)
     let a1 = r.read_packed_int32() ! { assert(false) return }
     assert(a1.length == 4)
-    assert((a1.get(0) !? 0) == 3)
-    assert((a1.get(1) !? 0) == 270)
-    assert((a1.get(2) !? 0) == 86942)
-    assert((a1.get(3) !? 0) == -5)
+    assert((a1.get(0) ! 0) == 3)
+    assert((a1.get(1) ! 0) == 270)
+    assert((a1.get(2) ! 0) == 86942)
+    assert((a1.get(3) ! 0) == -5)
 
-    let t2 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t2 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f2, wt2 = t2
     assert(f2 == 2 && wt2 == protobuf.WireType.len)
     let a2 = r.read_packed_sint32() ! { assert(false) return }
     assert(a2.length == 4)
-    assert((a2.get(1) !? 0) == -1)
-    assert((a2.get(3) !? 0) == -100)
+    assert((a2.get(1) ! 0) == -1)
+    assert((a2.get(3) ! 0) == -100)
 
-    let t3 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t3 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f3, wt3 = t3
     assert(f3 == 3 && wt3 == protobuf.WireType.len)
     let a3 = r.read_packed_bool() ! { assert(false) return }
     assert(a3.length == 3)
-    assert((a3.get(0) !? false) == true)
-    assert((a3.get(1) !? true) == false)
-    assert((a3.get(2) !? false) == true)
+    assert((a3.get(0) ! false) == true)
+    assert((a3.get(1) ! true) == false)
+    assert((a3.get(2) ! false) == true)
 
-    let t4 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t4 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f4, wt4 = t4
     assert(f4 == 4 && wt4 == protobuf.WireType.len)
     let a4 = r.read_packed_fixed32() ! { assert(false) return }
-    assert(a4.length == 3 && (a4.get(2) !? 0) == 30)
+    assert(a4.length == 3 && (a4.get(2) ! 0) == 30)
 
-    let t5 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t5 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f5, wt5 = t5
     assert(f5 == 5 && wt5 == protobuf.WireType.len)
     let a5 = r.read_packed_double() ! { assert(false) return }
-    assert(a5.length == 2 && (a5.get(0) !? 0.0) == 1.25 && (a5.get(1) !? 0.0) == -2.5)
+    assert(a5.length == 2 && (a5.get(0) ! 0.0) == 1.25 && (a5.get(1) ! 0.0) == -2.5)
     assert(r.is_eof)
 }
 
@@ -308,12 +308,12 @@ test "ProtoMessage submessage and unknown field skipping across all wire types" 
     let got_after = ""
 
     while true {
-        let tag = (r.next_tag() ! { assert(false) return }) ?! break
+        let tag = (r.next_tag() ! { assert(false) return }) ?? break
         let num, wt = tag
         if num == 20 {
             let sub = r.read_submessage() ! { assert(false) return }
             while true {
-                let st = (sub.next_tag() ! { assert(false) return }) ?! break
+                let st = (sub.next_tag() ! { assert(false) return }) ?? break
                 let sn, swt = st
                 if sn == 1 : got_key = sub.read_string() ! { assert(false) return }
                 else if sn == 2 : got_val = sub.read_int32() ! { assert(false) return }
@@ -446,57 +446,57 @@ test "All packed scalar types, large field numbers, bool non-1 truthiness, and b
 
     let _ = r.next_tag() ! { assert(false) return }
     let p1 = r.read_packed_int64() ! { assert(false) return }
-    assert(p1.length == 3 && (p1.get(0) !? 0) == -1 && (p1.get(2) !? 0) == 10000000000)
+    assert(p1.length == 3 && (p1.get(0) ! 0) == -1 && (p1.get(2) ! 0) == 10000000000)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p2 = r.read_packed_uint32() ! { assert(false) return }
-    assert(p2.length == 3 && (p2.get(2) !? 0) == 0xffffffff)
+    assert(p2.length == 3 && (p2.get(2) ! 0) == 0xffffffff)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p3 = r.read_packed_uint64() ! { assert(false) return }
-    assert(p3.length == 2 && (p3.get(1) !? 0) == 0xffffffffffffffff)
+    assert(p3.length == 2 && (p3.get(1) ! 0) == 0xffffffffffffffff)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p4 = r.read_packed_sint64() ! { assert(false) return }
-    assert(p4.length == 3 && (p4.get(0) !? 0) == -5000000000)
+    assert(p4.length == 3 && (p4.get(0) ! 0) == -5000000000)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p5 = r.read_packed_enum() ! { assert(false) return }
-    assert(p5.length == 3 && (p5.get(2) !? 0) == -2)
+    assert(p5.length == 3 && (p5.get(2) ! 0) == -2)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p6 = r.read_packed_sfixed32() ! { assert(false) return }
-    assert(p6.length == 2 && (p6.get(0) !? 0) == -1)
+    assert(p6.length == 2 && (p6.get(0) ! 0) == -1)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p7 = r.read_packed_fixed64() ! { assert(false) return }
-    assert(p7.length == 2 && (p7.get(1) !? 0) == 0x0102030405060708)
+    assert(p7.length == 2 && (p7.get(1) ! 0) == 0x0102030405060708)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p8 = r.read_packed_sfixed64() ! { assert(false) return }
-    assert(p8.length == 2 && (p8.get(0) !? 0) == -999999999999)
+    assert(p8.length == 2 && (p8.get(0) ! 0) == -999999999999)
 
     let _ = r.next_tag() ! { assert(false) return }
     let p9 = r.read_packed_float() ! { assert(false) return }
-    assert(p9.length == 3 && (p9.get(0) !? 0.0) == -1.5 && (p9.get(2) !? 0.0) == 2.25)
+    assert(p9.length == 3 && (p9.get(0) ! 0.0) == -1.5 && (p9.get(2) ! 0.0) == 2.25)
 
-    let t16 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t16 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f16, _ = t16
     assert(f16 == 16 && (r.read_uint32() ! { assert(false) return }) == 160)
 
-    let t2048 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t2048 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f2048, _ = t2048
     assert(f2048 == 2048 && (r.read_uint32() ! { assert(false) return }) == 20480)
 
-    let tmax = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let tmax = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let fmax, _ = tmax
     assert(fmax == protobuf.MAX_FIELD_NUMBER && (r.read_uint32() ! { assert(false) return }) == 99)
 
-    let t50 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t50 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f50, _ = t50
     assert(f50 == 50 && (r.read_bool() ! { assert(false) return }) == true)
 
-    let t51 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t51 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f51, _ = t51
     let got_bin = r.read_bytes() ! { assert(false) return }
     assert(f51 == 51 && got_bin.bytes == 4 && got_bin.get(0) == 0 && got_bin.get(2) == 0 && got_bin.get(3) == 0xff)
@@ -589,21 +589,21 @@ test "Size helpers, Writer.as_bytes, copy_to, write_to, and large in-place len-d
     assert(view.length == w.length)
     let r = protobuf.Reader.new(view)
 
-    let t1 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t1 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f1, _ = t1
     assert(f1 == 1)
     let sr1 = r.read_submessage() ! { assert(false) return }
     let _ = sr1.next_tag() ! { assert(false) return }
     assert((sr1.read_string_view() ! { assert(false) return }).to_string() == "small")
 
-    let t2 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t2 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f2, _ = t2
     assert(f2 == 2)
     let sr2 = r.read_submessage() ! { assert(false) return }
     let _ = sr2.next_tag() ! { assert(false) return }
     assert((sr2.read_bytes_view() ! { assert(false) return }).length == 250)
 
-    let t3 = (r.next_tag() ! { assert(false) return }) ?! { assert(false) return }
+    let t3 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
     let f3, _ = t3
     assert(f3 == 3)
     let sr3 = r.read_submessage() ! { assert(false) return }
@@ -667,19 +667,19 @@ test "Reader zero-copy views, read_raw_field, reset, and slice packed writers" {
     r.reset(data)
     let _ = r.next_tag() ! { assert(false) return }
     let got_ints = r.read_packed_int32() ! { assert(false) return }
-    assert(got_ints.length == 3 && (got_ints.get(1) !? 0) == -2)
+    assert(got_ints.length == 3 && (got_ints.get(1) ! 0) == -2)
 
     let _ = r.next_tag() ! { assert(false) return }
     let got_u64s = r.read_packed_uint64() ! { assert(false) return }
-    assert(got_u64s.length == 2 && (got_u64s.get(1) !? 0) == 20)
+    assert(got_u64s.length == 2 && (got_u64s.get(1) ! 0) == 20)
 
     let _ = r.next_tag() ! { assert(false) return }
     let got_f32s = r.read_packed_float() ! { assert(false) return }
-    assert(got_f32s.length == 2 && (got_f32s.get(0) !? 0.0) == 1.5)
+    assert(got_f32s.length == 2 && (got_f32s.get(0) ! 0.0) == 1.5)
 
     let _ = r.next_tag() ! { assert(false) return }
     let got_bools = r.read_packed_bool() ! { assert(false) return }
-    assert(got_bools.length == 2 && (got_bools.get(0) !? false) == true)
+    assert(got_bools.length == 2 && (got_bools.get(0) ! false) == true)
 
     let _ = r.next_tag() ! { assert(false) return }
     let sv = r.read_string_view() ! { assert(false) return }
@@ -701,18 +701,18 @@ test "Length-delimited streaming framing (Writer/Reader and io.Writer/io.Reader)
     let framed = w.into_bytes()
     let r = protobuf.Reader.new(framed)
 
-    let fr1 = (r.read_delimited_reader() ! { assert(false) return }) ?! { assert(false) return }
+    let fr1 = (r.read_delimited_reader() ! { assert(false) return }) ?? { assert(false) return }
     let _ = fr1.next_tag() ! { assert(false) return }
     assert((fr1.read_string() ! { assert(false) return }) == "first")
 
-    let fr2 = (r.read_delimited_bytes() ! { assert(false) return }) ?! { assert(false) return }
+    let fr2 = (r.read_delimited_bytes() ! { assert(false) return }) ?? { assert(false) return }
     assert(fr2.length == 0)
 
-    let fr3 = (r.read_delimited_reader() ! { assert(false) return }) ?! { assert(false) return }
+    let fr3 = (r.read_delimited_reader() ! { assert(false) return }) ?? { assert(false) return }
     let _ = fr3.next_tag() ! { assert(false) return }
     assert((fr3.read_string() ! { assert(false) return }) == "third")
 
-    let fr4 = (r.read_delimited_bytes() ! { assert(false) return }) ?! { assert(false) return }
+    let fr4 = (r.read_delimited_bytes() ! { assert(false) return }) ?? { assert(false) return }
     assert(fr4.to_string() == "raw-frame")
 
     // Clean EOF returns null
@@ -725,9 +725,9 @@ test "Length-delimited streaming framing (Writer/Reader and io.Writer/io.Reader)
     let _ = protobuf.write_delimited_into(p3, stream_buf) ! { assert(false) return }
 
     let br = stream_buf.reader()
-    let got1 = (protobuf.read_delimited_from(br) ! { assert(false) return }) ?! { assert(false) return }
+    let got1 = (protobuf.read_delimited_from(br) ! { assert(false) return }) ?? { assert(false) return }
     assert(got1 == p1.to_proto_bytes())
-    let got2 = (protobuf.read_delimited_from(br) ! { assert(false) return }) ?! { assert(false) return }
+    let got2 = (protobuf.read_delimited_from(br) ! { assert(false) return }) ?? { assert(false) return }
     assert(got2 == p3.to_proto_bytes())
     let got_eof = protobuf.read_delimited_from(br) ! { assert(false) return }
     assert(!isset(got_eof))

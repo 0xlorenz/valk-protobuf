@@ -114,51 +114,51 @@ service BillingService {
     assert((file.get_option("optimize_for") ?? "") == "SPEED")
 
     // Top-level enum
-    let status = file.find_enum("AccountStatus") ?! { assert(false) return }
+    let status = file.find_enum("AccountStatus") ?? { assert(false) return }
     assert(status.allow_alias)
     assert(status.doc.contains("describing AccountStatus"))
     assert(status.values.length == 4)
     assert(status.reserved_ranges.length == 2)
     assert(status.reserved_names.length == 1)
-    let v_neg = status.value_by_name("ACCOUNT_STATUS_SUSPENDED") ?! { assert(false) return }
+    let v_neg = status.value_by_name("ACCOUNT_STATUS_SUSPENDED") ?? { assert(false) return }
     assert(v_neg.number == -1)
 
     // Message & nested types
-    let acct = file.find_message("Account") ?! { assert(false) return }
+    let acct = file.find_message("Account") ?? { assert(false) return }
     assert(acct.doc == "Customer account record")
     assert(acct.reserved_ranges.length == 3)
     assert(acct.reserved_names.length == 2)
     assert(acct.nested_messages.length == 1)
 
-    let addr = file.find_message("Account.Address") ?! { assert(false) return }
+    let addr = file.find_message("Account.Address") ?? { assert(false) return }
     assert(addr.doc == "Nested address message")
     assert(addr.nested_enums.length == 1)
-    let kind_enum = file.find_enum(".acme.billing.v1.Account.Address.Kind") ?! { assert(false) return }
+    let kind_enum = file.find_enum(".acme.billing.v1.Account.Address.Kind") ?? { assert(false) return }
     assert(kind_enum.values.length == 3)
 
     // Fields
-    let f_id = acct.field_by_number(1) ?! { assert(false) return }
+    let f_id = acct.field_by_number(1) ?? { assert(false) return }
     assert(f_id.name == "id" && f_id.type_name == "int64" && f_id.doc == "Account identifier")
-    let f_email = acct.field_by_number(2) ?! { assert(false) return }
+    let f_email = acct.field_by_number(2) ?? { assert(false) return }
     assert(f_email.name == "email" && f_email.doc == "")
-    let f_nick = acct.field_by_name("nickname") ?! { assert(false) return }
+    let f_nick = acct.field_by_name("nickname") ?? { assert(false) return }
     assert(f_nick.is_optional)
-    let f_scores = acct.field_by_name("scores") ?! { assert(false) return }
+    let f_scores = acct.field_by_name("scores") ?? { assert(false) return }
     assert(f_scores.is_repeated && f_scores.is_packed)
-    let f_raw = acct.field_by_name("raw_scores") ?! { assert(false) return }
+    let f_raw = acct.field_by_name("raw_scores") ?? { assert(false) return }
     assert(f_raw.is_repeated && !f_raw.is_packed && f_raw.is_deprecated)
 
     // Maps
-    let f_quotas = acct.field_by_name("quotas") ?! { assert(false) return }
+    let f_quotas = acct.field_by_name("quotas") ?? { assert(false) return }
     assert(f_quotas.is_map && f_quotas.map_key_type == "string" && f_quotas.map_value_type == "int32")
-    let f_addrs = acct.field_by_name("addresses") ?! { assert(false) return }
+    let f_addrs = acct.field_by_name("addresses") ?? { assert(false) return }
     assert(f_addrs.is_map && f_addrs.map_key_type == "int64" && f_addrs.map_value_type == "Address")
 
     // Oneof
     assert(acct.oneofs.length == 1)
     let contact = acct.oneofs.get(0) ! { assert(false) return }
     assert(contact.name == "contact" && contact.fields.length == 2)
-    let f_phone = acct.field_by_name("phone") ?! { assert(false) return }
+    let f_phone = acct.field_by_name("phone") ?? { assert(false) return }
     assert(f_phone.is_oneof && f_phone.oneof_name == "contact")
 
     // Contextual keywords as field names
@@ -239,12 +239,12 @@ message Item {
     let agg = file.get_option("(my.pkg.http_cfg)") ?? ""
     assert(agg.contains("/v1/items") && agg.contains("500"))
 
-    let flags = file.find_enum("Flags") ?! { assert(false) return }
-    let hex_v = flags.value_by_name("FLAGS_HEX") ?! { assert(false) return }
+    let flags = file.find_enum("Flags") ?? { assert(false) return }
+    let hex_v = flags.value_by_name("FLAGS_HEX") ?? { assert(false) return }
     assert(hex_v.number == 16)
 
-    let item = file.find_message("Item") ?! { assert(false) return }
-    let fname = item.field_by_name("name") ?! { assert(false) return }
+    let item = file.find_message("Item") ?? { assert(false) return }
+    let fname = item.field_by_name("name") ?? { assert(false) return }
     assert(isset(fname.get_option("(my.pkg.validate)")))
 }
 
@@ -342,7 +342,7 @@ message Holder {
     let ext = file.extensions.get(0) ! { assert(false) return }
     assert(ext.extendee == "google.protobuf.FieldOptions" && ext.fields.length == 1)
 
-    let holder = file.find_message("Holder") ?! { assert(false) return }
+    let holder = file.find_message("Holder") ?? { assert(false) return }
     let ch = holder.oneofs.get(0) ! { assert(false) return }
     assert(ch.options.length == 1)
 

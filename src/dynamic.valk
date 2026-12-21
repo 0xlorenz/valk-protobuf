@@ -407,7 +407,7 @@
     + fn merge_from_reader(r: Reader) !Error {
         while true {
             let tag_start = r.pos
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let field_num, wt = tag
             let field = this.descriptor.field_by_number(field_num)
             if !isset(field) {
@@ -564,7 +564,7 @@
             "bytes" => w.write_bytes(field_num, val.string_value)
             default => {
                 if val.kind == DynamicKind.message_val {
-                    let sub = val.message_value ?! return
+                    let sub = val.message_value ?? return
                     w.write_message(field_num, sub)
                 } else {
                     w.write_enum(field_num, val.int32_value)
@@ -662,7 +662,7 @@
             val_is_message = true
         }
         while true {
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let num, wt = tag
             if num == 1 {
                 key = this.decode_single_value(field.map_key_type, wt, r) !>

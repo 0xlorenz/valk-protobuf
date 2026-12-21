@@ -34,7 +34,7 @@ use valk.json
 
 /// Parses and returns the `FileDescriptor` for a built-in Google Well-Known Type, or `null`.
 + fn well_known_file(import_path: String) ?FileDescriptor {
-    let src = get_well_known_proto(import_path) ?! return null
+    let src = get_well_known_proto(import_path) ?? return null
     return parse_proto(src) ! return null
 }
 
@@ -71,7 +71,7 @@ use valk.json
     /// Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) !Error {
         while true {
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let num, wt = tag
             match num {
                 1 => {
@@ -174,7 +174,7 @@ use valk.json
     /// Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) !Error {
         while true {
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let num, wt = tag
             match num {
                 1 => {
@@ -264,7 +264,7 @@ use valk.json
     /// Skips any unknown wire fields from `r`.
     + fn merge_proto_reader(r: Reader) !Error {
         while true {
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let _, wt = tag
             r.skip_field(wt) !>
         }
@@ -366,7 +366,7 @@ use valk.json
     /// Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) !Error {
         while true {
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let num, wt = tag
             match num {
                 1 => {
@@ -470,7 +470,7 @@ use valk.json
     /// Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) !Error {
         while true {
-            let tag = (r.next_tag() !>) ?! break
+            let tag = (r.next_tag() !>) ?? break
             let num, wt = tag
             match num {
                 1 => {
