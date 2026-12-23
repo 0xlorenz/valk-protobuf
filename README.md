@@ -146,3 +146,7 @@ See [docs/api.md](docs/api.md) for the concise API reference and [docs/api-full.
 - `make example` runs the runnable example
 - `make cli` builds the `valk-protoc` CLI tool
 - `make docs` regenerates `docs/api.md` and `docs/api-full.md`
+
+## License
+
+[MIT](LICENSE).
