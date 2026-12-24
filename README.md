@@ -1,11 +1,12 @@
 # valk-protobuf
 
-Pure-[Valk](https://valk-lang.dev) Protocol Buffers (proto3): wire-format codec, `.proto` schema
-parser & validator, multi-file `SchemaRegistry` with built-in Well-Known Types, schema-driven
-`DynamicMessage`, canonical proto3 JSON mapping, and a Valk code generator (`valk-protoc`).
+Pure-[Valk](https://valk-lang.dev) Protocol Buffers (proto2 & proto3): wire-format codec, `.proto` schema
+parser & validator, multi-file `SchemaRegistry` with binary `FileDescriptorSet` and built-in
+Well-Known Types, schema-driven `DynamicMessage`, canonical ProtoJSON & TextFormat (`textproto`),
+and a Valk code generator (`valk-protoc`).
 Zero external C/C++ or `protoc` dependencies.
 
-Requires Valk 0.9.1 or newer.
+Requires Valk 0.12.0 or newer.
 
 ## Install
 
@@ -15,22 +16,24 @@ vman install github.com/0xlorenz/valk-protobuf
 
 ## Features
 
-- **Wire format codec** (`Writer`, `Reader`, `WireType`, `ProtoMessage`):
+- **Wire format codec** (`Writer`, `Reader`, `WireType`, `ProtoMessage`, `UnknownField`):
   - Base-128 varints up to 64 bits with overflow and truncation checks (including 10-byte two's complement negative `int32`/`int64`).
   - ZigZag encoding (`sint32`, `sint64`), little-endian fixed integers (`fixed32`, `sfixed32`, `fixed64`, `sfixed64`), IEEE-754 `float`/`double`, and length-delimited `string`/`bytes`/submessages.
   - Zero-allocation in-place length-delimited framing (`begin_len_delimited` / `end_len_delimited`, `write_message`, and all 14 `write_packed_*` / `write_packed_*_slice` methods), plus size computation helpers (`varint_size`, `tag_size`, `len_delimited_size`, etc.).
-  - Length-delimited streaming framing (`write_delimited`, `write_delimited_bytes`, `read_delimited_reader`, `read_delimited_bytes`, `write_delimited_into`, `read_delimited_from`).
-  - Safety & DoS limits: bounds checks, `MAX_DEPTH = 100` recursion limit, `DEFAULT_MAX_ELEMENTS = 1_000_000` element cap, `DEFAULT_MAX_MESSAGE_BYTES = 64 MiB` payload cap, optional strict RFC 3629 UTF-8 validation (`is_valid_utf8`, `read_utf8_string`, `Reader.validate_utf8`), and forward-compatible unknown field skipping/capture (`skip_field`, `read_raw_field`).
+  - Length-delimited streaming framing (`write_delimited`, `write_delimited_bytes`, `read_delimited_reader`, `read_delimited_bytes`, `write_delimited_into`, `read_delimited_from`, `read_delimited_into`).
+  - Safety & DoS limits: bounds checks, `MAX_DEPTH = 100` recursion limit, `DEFAULT_MAX_ELEMENTS = 1_000_000` element cap, `DEFAULT_MAX_MESSAGE_BYTES = 64 MiB` payload cap, optional strict RFC 3629 UTF-8 validation (`is_valid_utf8`, `read_utf8_string`, `Reader.validate_utf8`), and forward-compatible unknown field skipping/capture/inspection (`skip_field`, `read_raw_field`, `write_raw_field`, `parse_unknown_fields`, `write_unknown_fields`).
 - **`.proto` schema parser & validator** (`parse_proto`, `FileDescriptor.validate`):
-  - Full proto3 lexer and recursion-bounded (`MAX_PARSE_DEPTH = 100`) recursive-descent parser: `syntax`/`edition`, `package`, `import` (`public`/`weak`), `extend`, options (including custom parenthesized and aggregate options), nested `message` and `enum` (negative values, `allow_alias`), `oneof` (with custom options), `map<K, V>`, `repeated`/`optional`, `reserved` ranges and names, `service`/`rpc` (with `stream`), Unicode (`\u`/`\U`) and hex (`\x`) string escapes, checked integer parsing, and leading doc comment preservation.
-- **Multi-file `SchemaRegistry` & Well-Known Types**:
-  - Cross-file `import` resolution (`SchemaRegistry.add_source`, `load_file` with `-I` include paths) with full protobuf lexical scoping and `validate_all()`.
-  - Built-in Google Well-Known Type `.proto` definitions (`timestamp.proto`, `duration.proto`, `empty.proto`, `any.proto`, `struct.proto`, `wrappers.proto`, `field_mask.proto`) and lightweight runtime classes (`Timestamp`, `Duration`, `Empty`, `Any`, `FieldMask`) with RFC 3339 and duration string helpers.
-- **Dynamic messages & canonical proto3 JSON** (`DynamicMessage`, `JsonOptions`):
-  - Encode and decode protobuf binaries directly against a parsed `MessageDescriptor` (including zero-copy `decode_slice`, cross-file `SchemaRegistry`, and optional `preserve_unknown_fields`).
-  - Canonical proto3 JSON (`to_json` / `from_json`) with `lowerCamelCase` field names, 64-bit integer strings, base64 `bytes`, enum names, maps, oneof exclusivity, and Well-Known Types.
+  - Full proto2 & proto3 lexer and recursion-bounded (`MAX_PARSE_DEPTH = 100`) recursive-descent parser: `syntax`/`edition`, `package`, `import` (`public`/`weak`), `extend`, `extensions` ranges, options (including custom parenthesized, aggregate options, `[default = ...]`, `[json_name = "..."]`), nested `message` and `enum` (negative values, `allow_alias`), `oneof` (with custom options), `map<K, V>`, `required`/`optional`/`repeated`, `reserved` ranges and names, `service`/`rpc` (with `stream`), Unicode (`\u`/`\U`) and hex (`\x`) string escapes, checked integer parsing, and leading doc comment preservation.
+- **Multi-file `SchemaRegistry`, `FileDescriptorSet` & Well-Known Types**:
+  - Cross-file `import` resolution (`SchemaRegistry.add_source`, `load_file` with `-I` include paths) with full protobuf lexical scoping, service lookup (`find_service`), and `validate_all()`.
+  - Binary `google.protobuf.FileDescriptorSet` / `FileDescriptorProto` encoding & decoding (`to_descriptor_set_bytes`, `from_descriptor_set_bytes`, `to_descriptor_proto_bytes`, `from_descriptor_proto_bytes`) compatible with `protoc --descriptor_set_out` and gRPC reflection.
+  - Built-in Google Well-Known Type `.proto` definitions and full runtime classes: `Timestamp` (RFC 3339, millis/nanos, arithmetic, validation), `Duration` (duration strings, millis, validation), `Empty`, `Any` (`pack`, `pack_default`, `is_type`, `unpack_dynamic`, canonical `@type` JSON), `FieldMask` (`contains`, `normalize`, `is_valid`, `apply_to`), `Struct`, `Value`, `ListValue`, `NullValue`, and all 9 wrapper types (`DoubleValue`, `FloatValue`, `Int64Value`, `UInt64Value`, `Int32Value`, `UInt32Value`, `BoolValue`, `StringValue`, `BytesValue`).
+- **Dynamic messages, canonical ProtoJSON & TextFormat** (`DynamicMessage`, `JsonOptions`, `TextFormatOptions`):
+  - Full reflection (`get`/`set`/`has`/`clear`/`clear_all`/`which_oneof`/`set_enum_by_name`/`get_enum_name`/`get_default_value`/`merge_from`/`clone`/`equals`/`validate`/`proto_size`/`encode_to`) plus wire `encode`/`decode`/`decode_slice` with optional `preserve_unknown_fields`.
+  - Canonical ProtoJSON (`to_json` / `from_json` / `to_json_value` / `from_json_value`) with `lowerCamelCase` and custom `[json_name]`, 64-bit integer strings, base64 `bytes`, enum names/ints, maps, oneof exclusivity, and full Well-Known Types (including `@type` `Any`).
+  - TextFormat (`textproto`) encoding & decoding (`to_text` / `from_text` / `format_text` / `parse_text`) with compact & pretty output, comments, list syntax, maps, and unknown field handling.
 - **Valk code generator** (`generate_valk`, `generate_valk_bundle`, `valk-protoc` CLI):
-  - Emits lint-clean (`valk build --lint --deny-warnings`) Valk `+ enum` and `+ class` definitions implementing `protobuf.ProtoMessage` with exact `proto_size()`, zero-allocation `encode_proto`, wire-type-validated `merge_proto_reader`, zero-copy `decode_proto_slice`, oneof exclusivity helpers (`set_<field>` / `clear_<oneof>`), optional unknown-field preservation (`--preserve-unknown`), optional canonical JSON (`--json`), and optional `valk-grpc` stubs (`--grpc`).
+  - Emits lint-clean (`valk build --lint --deny-warnings`) Valk `+ enum` and `+ class` definitions implementing `protobuf.ProtoMessage` with exact `proto_size()`, zero-allocation `encode_proto` / `encode_to`, wire-type-validated `merge_proto_reader`, zero-copy `decode_proto_slice`, `merge_from`, `clear`, `clone`, `equals`, oneof exclusivity helpers (`set_<field>` / `clear_<oneof>`), proto2 & all 17 WKT mappings, optional unknown-field preservation (`--preserve-unknown`), optional canonical JSON (`--json`), optional `valk-grpc` stubs (`--grpc`), and binary descriptor export (`--descriptor-set-out`).
 
 ## Usage
 
@@ -46,7 +49,7 @@ vman install github.com/0xlorenz/valk-protobuf
 | Decode generated | `User.decode_proto(bytes)` | `User.decode_proto_slice(slice)` / reusable `r.reset(slice)` + `User.decode_proto_reader(r)` |
 | Decode dynamic | `DynamicMessage.decode(desc, bytes, file)` | `DynamicMessage.decode_slice(desc, slice, file, reg)` |
 | Read bytes/string | `r.read_bytes()` / `r.read_utf8_string()` | `r.read_bytes_view() &[u8]` / `r.read_utf8_string_view() &[u8]` / `r.read_raw_field(wt)` |
-| Framed streams | `write_delimited_into(msg, out)` / `read_delimited_from(in)` | `w.write_delimited(msg)` / `r.read_delimited_reader()` / `r.read_delimited_bytes()` |
+| Framed streams | `write_delimited_into(msg, out)` / `read_delimited_from(in)` | `w.write_delimited(msg)` / `r.read_delimited_reader()` / `read_delimited_into(in, buf)` |
 
 ### Wire Codec
 
@@ -63,7 +66,7 @@ fn main() {
     // Zero-copy view for reusable writers (or w.into_bytes() for owned String)
     let r = protobuf.Reader.new(w.as_bytes())
     while true {
-        let tag = (r.next_tag() ! panic(E.message)) ?! break
+        let tag = (r.next_tag() ! panic(E.message)) ?? break
         let field, wt = tag
         match field {
             1 => println(r.read_int32() ! panic(E.message))
@@ -96,7 +99,7 @@ message User {
 ") ! panic("%{E.line}:%{E.column}: %{E.message}")
 reg.validate_all() ! panic(E.message)
 
-let desc = reg.find_message("demo.User") ?! panic("missing User")
+let desc = reg.find_message("demo.User") ?? panic("missing User")
 let msg = protobuf.DynamicMessage.new(desc, file, reg)
 msg.set_int64("id", 7)
 msg.set_string("name", "Alice")
@@ -125,13 +128,14 @@ make cli
 ./valk-protoc schema.proto -o generated.valk
 ./valk-protoc -I ./protos --bundle --validate api.proto -o generated.valk
 ./valk-protoc -I ./protos --grpc --json --preserve-unknown api.proto -o generated.valk
+./valk-protoc -I ./protos --validate --descriptor-set-out schema.pb api.proto
 ```
 
 Generated classes expose `proto_size() uint`, `encode_proto(w: protobuf.Writer)`,
-`to_proto_bytes() String`, `decode_proto(data: local &[u8]) SELF !protobuf.Error`,
+`encode_to(buf: ByteBuffer)`, `to_proto_bytes() String`, `decode_proto(data: local &[u8]) SELF !protobuf.Error`,
 `decode_proto_slice(data: &[u8]) SELF !protobuf.Error`, `decode_proto_reader`,
-`merge_proto_reader`, and `set_<field>` / `clear_<oneof>` exclusivity helpers, and implement
-`protobuf.ProtoMessage`. When `--grpc` (`CodegenOptions { emit_grpc: true }`) is enabled,
+`merge_proto_reader`, `merge_from`, `clear`, `clone`, `equals`, and `set_<field>` / `clear_<oneof>`
+exclusivity helpers, and implement `protobuf.ProtoMessage`. When `--grpc` (`CodegenOptions { emit_grpc: true }`) is enabled,
 `service` blocks also generate `<Service>Service`, `register_<Service>_service`, and
 `<Service>Client` targeting `valk-grpc`.
 

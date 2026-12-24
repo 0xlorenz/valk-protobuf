@@ -112,12 +112,31 @@ use valk.mem
 
     /// Writes a raw unsigned 64-bit base-128 varint (LEB128).
     + fn write_varint(v: u64) {
+        if v < 0x80 {
+            this.buffer.write_byte(v.to(u8))
+            return
+        }
+        let stack: [u8 x 10] = @undefined
+        let i: uint = 0
         let val = v
         while val >= 0x80 {
-            this.buffer.write_byte(((val & 0x7f) | 0x80).to(u8))
+            stack[i] = ((val & 0x7f) | 0x80).to(u8)
             val = val >> 7
+            i += 1
         }
-        this.buffer.write_byte(val.to(u8))
+        stack[i] = val.to(u8)
+        this.buffer.write(&stack[0 .. i + 1])
+    }
+
+    /// Writes a tagged raw field payload (matching `Reader.read_raw_field`).
+    + fn write_raw_field(field: u32, wire_type: WireType, raw_payload: local &[u8]) {
+        this.write_tag(field, wire_type)
+        if raw_payload.length > 0 : this.buffer.write(raw_payload)
+    }
+
+    /// Encodes a top-level `ProtoMessage` directly into this writer without length framing.
+    + fn encode_message(msg: ProtoMessage) {
+        msg.encode_proto(this)
     }
 
     /// Writes a field tag `(field << 3) | wire_type`.

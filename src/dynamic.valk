@@ -1,3 +1,5 @@
+use valk.json
+
 /// Discriminant for a dynamically typed protobuf field value.
 + enum DynamicKind {
     none
@@ -129,6 +131,93 @@
         return null
     }
 
+    /// Returns a deep copy of this `DynamicValue`.
+    + fn clone() DynamicValue {
+        match this.kind {
+            DynamicKind.message_val => {
+                let m = this.message_value
+                return DynamicValue {
+                    kind: DynamicKind.message_val
+                    message_value: isset(m) ? m.clone() : null
+                }
+            }
+            DynamicKind.list_val => {
+                let items = Array[DynamicValue]{}
+                each this.list_value as item : items.append(item.clone())
+                return DynamicValue.from_list(items)
+            }
+            DynamicKind.map_val => {
+                let entries = Array[DynamicMapEntry]{}
+                each this.map_value as e {
+                    entries.append(DynamicMapEntry { key: e.key.clone(), value: e.value.clone() })
+                }
+                return DynamicValue.from_map(entries)
+            }
+            default => {
+                return DynamicValue {
+                    kind: this.kind
+                    int32_value: this.int32_value
+                    int64_value: this.int64_value
+                    uint32_value: this.uint32_value
+                    uint64_value: this.uint64_value
+                    float_value: this.float_value
+                    double_value: this.double_value
+                    bool_value: this.bool_value
+                    string_value: this.string_value
+                }
+            }
+        }
+    }
+
+    /// Returns true if `other` is structurally equal to this `DynamicValue`.
+    + fn equals(other: DynamicValue) bool {
+        if this.kind != other.kind : return false
+        match this.kind {
+            DynamicKind.none => return true
+            DynamicKind.int32, DynamicKind.enum_val => return this.int32_value == other.int32_value
+            DynamicKind.int64 => return this.int64_value == other.int64_value
+            DynamicKind.uint32 => return this.uint32_value == other.uint32_value
+            DynamicKind.uint64 => return this.uint64_value == other.uint64_value
+            DynamicKind.float32 => return f32_to_bits(this.float_value) == f32_to_bits(other.float_value)
+            DynamicKind.float64 => return f64_to_bits(this.double_value) == f64_to_bits(other.double_value)
+            DynamicKind.bool_val => return this.bool_value == other.bool_value
+            DynamicKind.string_val, DynamicKind.bytes_val => return this.string_value == other.string_value
+            DynamicKind.message_val => {
+                let a = this.message_value
+                let b = other.message_value
+                if !isset(a) && !isset(b) : return true
+                if !isset(a) || !isset(b) : return false
+                return a.equals(b)
+            }
+            DynamicKind.list_val => {
+                if this.list_value.length != other.list_value.length : return false
+                let i: uint = 0
+                while i < this.list_value.length {
+                    let a = this.list_value.get(i) ! return false
+                    let b = other.list_value.get(i) ! return false
+                    if !a.equals(b) : return false
+                    i += 1
+                }
+                return true
+            }
+            DynamicKind.map_val => {
+                if this.map_value.length != other.map_value.length : return false
+                each this.map_value as e {
+                    let found = false
+                    each other.map_value as oe {
+                        if e.key.key_equals(oe.key) {
+                            if !e.value.equals(oe.value) : return false
+                            found = true
+                            break
+                        }
+                    }
+                    if !found : return false
+                }
+                return true
+            }
+        }
+    }
+
     /// Returns true when this value equals the proto3 zero/default value for its kind.
     fn is_zero_value() bool {
         match this.kind {
@@ -237,6 +326,49 @@
     /// Removes field `name` from this message.
     + fn clear(name: String) {
         this.fields.remove(name)
+    }
+
+    /// Removes all fields and preserved unknown fields from this message.
+    + fn clear_all() {
+        this.fields.clear()
+        this.unknown_fields.clear()
+    }
+
+    /// Returns true if this message uses proto3 semantics (default when `file` is unset or proto3).
+    + fn is_proto3() bool {
+        let f = this.file
+        return !isset(f) || f.is_proto3
+    }
+
+    /// Returns the name of the currently set field inside `oneof_name`, or `null` if none is set.
+    + fn which_oneof(oneof_name: String) ?String {
+        each this.descriptor.fields as f {
+            if f.oneof_name == oneof_name && this.fields.has(f.name) : return f.name
+        }
+        return null
+    }
+
+    /// Sets an `enum` field by its symbolic enum value name (e.g., `"STATUS_ACTIVE"`).
+    + fn set_enum_by_name(name: String, value_name: String) !Error {
+        let f = this.descriptor.field_by_name(name) ?? throw .invalid_value("Unknown field '%{name}' on message '%{this.descriptor.name}'", 0)
+        let edesc = this.resolve_enum(f.type_name) ?? throw .unknown_type("Field '%{name}' does not reference a known enum type '%{f.type_name}'", 0)
+        let ev = edesc.value_by_name(value_name) ?? throw .invalid_value("Unknown enum value '%{value_name}' for enum '%{edesc.name}'", 0)
+        this.set_enum(name, ev.number)
+    }
+
+    /// Returns the symbolic enum value name for field `name`, or `null` if unset or unknown.
+    + fn get_enum_name(name: String) ?String {
+        let f = this.descriptor.field_by_name(name) ?? return null
+        let edesc = this.resolve_enum(f.type_name) ?? return null
+        let ev = edesc.value_by_number(this.get_enum(name)) ?? return null
+        return ev.name
+    }
+
+    /// Returns the parsed proto2 `[default = ...]` value for field `name`, or `null` if none was declared.
+    + fn get_default_value(name: String) ?DynamicValue {
+        let f = this.descriptor.field_by_name(name) ?? return null
+        let raw = f.default_value ?? return null
+        return parse_proto_default_value(this, f.type_name, raw)
     }
 
     /// Sets an `int32` field.
@@ -353,9 +485,195 @@
         return this.to_proto_bytes()
     }
 
+    /// Encodes this dynamic message directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
+    /// Returns the exact encoded Protocol Buffers wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        let proto3 = this.is_proto3()
+        each this.descriptor.fields as field {
+            let val = this.get(field.name)
+            if !isset(val) : continue
+            let ts = tag_size(field.number)
+
+            if field.is_map {
+                each val.map_value as entry {
+                    let esz: uint = 0
+                    if !entry.key.is_zero_value() : esz += 1 + this.single_value_payload_size(field.map_key_type, entry.key)
+                    if !entry.value.is_zero_value() || entry.value.kind == DynamicKind.message_val {
+                        esz += 1 + this.single_value_payload_size(field.map_value_type, entry.value)
+                    }
+                    size += ts + len_delimited_size(esz)
+                }
+                continue
+            }
+
+            if field.is_repeated {
+                let items = val.list_value
+                if items.length == 0 : continue
+                if this.should_pack_repeated(field) {
+                    let plen: uint = 0
+                    each items as item : plen += this.single_value_payload_size(field.type_name, item)
+                    size += ts + len_delimited_size(plen)
+                } else {
+                    each items as item : size += ts + this.single_value_payload_size(field.type_name, item)
+                }
+                continue
+            }
+
+            let explicit_presence = !proto3 || field.is_required || field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
+            if !explicit_presence && val.is_zero_value() : continue
+            size += ts + this.single_value_payload_size(field.type_name, val)
+        }
+        size += this.unknown_fields.length
+        return size
+    }
+
+    /// Returns a deep copy of this `DynamicMessage`.
+    + fn clone() DynamicMessage {
+        let copy = DynamicMessage.new(this.descriptor, this.file, this.registry, this.preserve_unknown_fields)
+        each this.fields as v, k {
+            copy.fields.set(k, v.clone())
+        }
+        if this.unknown_fields.length > 0 {
+            copy.unknown_fields.write(this.unknown_fields)
+        }
+        return copy
+    }
+
+    /// Returns true if `other` has the same schema and structurally equal fields and unknown bytes.
+    + fn equals(other: DynamicMessage) bool {
+        if this.descriptor.name != other.descriptor.name : return false
+        let proto3 = this.is_proto3()
+        each this.descriptor.fields as f {
+            let a = this.get(f.name)
+            let b = other.get(f.name)
+            if !isset(a) && !isset(b) : continue
+            if !isset(a) {
+                if isset(b) && proto3 && !f.is_optional && !f.is_oneof && b.kind != DynamicKind.message_val && b.is_zero_value() : continue
+                return false
+            }
+            if !isset(b) {
+                if proto3 && !f.is_optional && !f.is_oneof && a.kind != DynamicKind.message_val && a.is_zero_value() : continue
+                return false
+            }
+            if !a.equals(b) : return false
+        }
+        if this.unknown_fields.length != other.unknown_fields.length : return false
+        if this.unknown_fields.length > 0 && !this.unknown_fields.equals(other.unknown_fields) : return false
+        return true
+    }
+
+    /// Merges fields from `other` into this message following standard protobuf merge semantics.
+    + fn merge_from(other: DynamicMessage) !Error {
+        if this.descriptor.name != other.descriptor.name {
+            throw .invalid_value("Cannot merge DynamicMessage '%{other.descriptor.name}' into '%{this.descriptor.name}'", 0)
+        }
+        let proto3 = this.is_proto3()
+        each this.descriptor.fields as f {
+            let oval = other.get(f.name)
+            if !isset(oval) : continue
+
+            if f.is_map {
+                each oval.map_value as e {
+                    this.set_map_entry(f.name, e.key.clone(), e.value.clone())
+                }
+                continue
+            }
+
+            if f.is_repeated {
+                let existing = this.get(f.name)
+                let items: Array[DynamicValue] = isset(existing) ? existing.list_value : Array[DynamicValue]{}
+                if !isset(existing) : this.fields.set(f.name, DynamicValue.from_list(items))
+                each oval.list_value as item : items.append(item.clone())
+                continue
+            }
+
+            if oval.kind == DynamicKind.message_val {
+                let omsg = oval.message_value
+                if isset(omsg) {
+                    if f.is_oneof : this.clear_oneof(f.oneof_name, f.name)
+                    let prev = this.get_message(f.name)
+                    if isset(prev) {
+                        prev.merge_from(omsg) !>
+                    } else {
+                        this.fields.set(f.name, DynamicValue.from_message(omsg.clone()))
+                    }
+                }
+                continue
+            }
+
+            let explicit = !proto3 || f.is_required || f.is_optional || f.is_oneof
+            if !explicit && oval.is_zero_value() : continue
+            this.set(f.name, oval.clone())
+        }
+        if other.unknown_fields.length > 0 {
+            this.unknown_fields.write(other.unknown_fields)
+        }
+    }
+
+    /// Validates this message recursively (verifies all proto2 `required` fields are set and, when
+    /// `validate_utf8` is true, that all `string` fields contain valid RFC 3629 UTF-8).
+    + fn validate(validate_utf8: bool (false)) !Error {
+        each this.descriptor.fields as f {
+            let val = this.get(f.name)
+            if f.is_required && !isset(val) {
+                throw .invalid_value("Missing required field '%{f.name}' on message '%{this.descriptor.name}'", 0)
+            }
+            if !isset(val) : continue
+            if f.is_map {
+                each val.map_value as e {
+                    if validate_utf8 && f.map_key_type == "string" && !is_valid_utf8(e.key.string_value) {
+                        throw .invalid_value("Invalid UTF-8 in map key on field '%{f.name}'", 0)
+                    }
+                    if validate_utf8 && f.map_value_type == "string" && !is_valid_utf8(e.value.string_value) {
+                        throw .invalid_value("Invalid UTF-8 in map value on field '%{f.name}'", 0)
+                    }
+                    let sm = e.value.message_value
+                    if isset(sm) : sm.validate(validate_utf8) !>
+                }
+            } else if f.is_repeated {
+                each val.list_value as item {
+                    if validate_utf8 && f.type_name == "string" && !is_valid_utf8(item.string_value) {
+                        throw .invalid_value("Invalid UTF-8 in repeated string field '%{f.name}'", 0)
+                    }
+                    let sm = item.message_value
+                    if isset(sm) : sm.validate(validate_utf8) !>
+                }
+            } else {
+                if validate_utf8 && f.type_name == "string" && !is_valid_utf8(val.string_value) {
+                    throw .invalid_value("Invalid UTF-8 in string field '%{f.name}'", 0)
+                }
+                let sm = val.message_value
+                if isset(sm) : sm.validate(validate_utf8) !>
+            }
+        }
+    }
+
+    /// Converts this dynamic message into a canonical proto3 `json.Value`.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let opts = options ?? JsonOptions {}
+        return dynamic_to_json_value(this, opts)
+    }
+
     /// Serializes this dynamic message into canonical proto3 JSON text.
     + fn to_json(options: ?JsonOptions (null)) String {
         return dynamic_to_json(this, options)
+    }
+
+    /// Deserializes a `json.Value` into a `DynamicMessage`.
+    + static fn from_json_value(
+        descriptor: MessageDescriptor,
+        val: json.Value,
+        file: ?FileDescriptor (null),
+        options: ?JsonOptions (null),
+        registry: ?SchemaRegistry (null)
+    ) DynamicMessage !Error {
+        return dynamic_from_json_value(descriptor, val, file, options, registry) !>
     }
 
     /// Deserializes canonical proto3 JSON text into a `DynamicMessage`.
@@ -369,15 +687,34 @@
         return dynamic_from_json(descriptor, json_text, file, options, registry) !>
     }
 
+    /// Formats this dynamic message into protobuf TextFormat (`textproto`).
+    + fn to_text(options: ?TextFormatOptions (null)) String {
+        return format_text(this, options)
+    }
+
+    /// Parses protobuf TextFormat (`textproto`) into a `DynamicMessage`.
+    + static fn from_text(
+        descriptor: MessageDescriptor,
+        text: String,
+        file: ?FileDescriptor (null),
+        options: ?TextFormatOptions (null),
+        registry: ?SchemaRegistry (null)
+    ) DynamicMessage !Error {
+        return parse_text(descriptor, text, file, options, registry) !>
+    }
+
     /// Implements `ProtoMessage.to_proto_bytes`.
     + fn to_proto_bytes() String {
-        let w = Writer.new(128)
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
         this.encode_proto(w)
         return w.into_bytes()
     }
 
     /// Implements `ProtoMessage.encode_proto`.
     + fn encode_proto(w: Writer) {
+        let proto3 = this.is_proto3()
         each this.descriptor.fields as field {
             let val = this.get(field.name)
             if !isset(val) : continue
@@ -392,8 +729,8 @@
                 continue
             }
 
-            // Proto3 omits default values for implicit-presence singular fields
-            let explicit_presence = field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
+            // Proto3 omits default values for implicit-presence singular fields; proto2/optional/required/oneof emit when set
+            let explicit_presence = !proto3 || field.is_required || field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
             if !explicit_presence && val.is_zero_value() : continue
 
             this.encode_single_value(w, field.number, field.type_name, val)
@@ -592,13 +929,41 @@
         }
     }
 
+    fn should_pack_repeated(field: FieldDescriptor) bool {
+        let can_pack = is_packable_scalar(field.type_name) || this.is_enum_type(field.type_name)
+        if !can_pack : return false
+        let opt = field.get_option("packed")
+        if isset(opt) : return opt == "true"
+        return this.is_proto3()
+    }
+
+    fn single_value_payload_size(type_name: String, val: DynamicValue) uint {
+        match type_name {
+            "int32" => return int32_size(val.int32_value)
+            "int64" => return int64_size(val.int64_value)
+            "uint32" => return uint32_size(val.uint32_value)
+            "uint64" => return uint64_size(val.uint64_value)
+            "sint32" => return sint32_size(val.int32_value)
+            "sint64" => return sint64_size(val.int64_value)
+            "bool" => return 1
+            "fixed32", "sfixed32", "float" => return 4
+            "fixed64", "sfixed64", "double" => return 8
+            "string", "bytes" => return len_delimited_size(val.string_value.bytes)
+            default => {
+                if val.kind == DynamicKind.message_val {
+                    let sub = val.message_value
+                    return isset(sub) ? len_delimited_size(sub.proto_size()) : 1
+                }
+                return enum_size(val.int32_value)
+            }
+        }
+    }
+
     fn encode_repeated_field(w: Writer, field: FieldDescriptor, val: DynamicValue) {
         let items = val.list_value
         if items.length == 0 : return
 
-        let can_pack = is_packable_scalar(field.type_name) || this.is_enum_type(field.type_name)
-        let opt = field.get_option("packed")
-        let use_packed = can_pack && (!isset(opt) || opt == "true")
+        let use_packed = this.should_pack_repeated(field)
 
         if use_packed {
             let mark = w.begin_len_delimited(field.number)
@@ -792,5 +1157,54 @@ fn default_dynamic_value(type_name: String) DynamicValue {
         "string" => return DynamicValue.from_string("")
         "bytes" => return DynamicValue.from_bytes("")
         default => return DynamicValue.from_enum(0)
+    }
+}
+
+fn parse_proto_default_value(msg: DynamicMessage, type_name: String, raw: String) ?DynamicValue {
+    match type_name {
+        "int32", "sint32", "sfixed32" => {
+            let v = json_parse_i32(raw) ! return null
+            return DynamicValue.from_int32(v)
+        }
+        "int64", "sint64", "sfixed64" => {
+            let v = json_parse_i64(raw) ! return null
+            return DynamicValue.from_int64(v)
+        }
+        "uint32", "fixed32" => {
+            let v = json_parse_u32(raw) ! return null
+            return DynamicValue.from_uint32(v)
+        }
+        "uint64", "fixed64" => {
+            let v = json_parse_u64(raw) ! return null
+            return DynamicValue.from_uint64(v)
+        }
+        "float" => {
+            if raw == "inf" : return DynamicValue.from_float(f32_from_bits(0x7f800000))
+            if raw == "-inf" : return DynamicValue.from_float(f32_from_bits(0xff800000))
+            if raw == "nan" : return DynamicValue.from_float(f32_from_bits(0x7fc00000))
+            let v = json_parse_f32(raw) ! return null
+            return DynamicValue.from_float(v)
+        }
+        "double" => {
+            if raw == "inf" : return DynamicValue.from_double(f64_from_bits(0x7ff0000000000000))
+            if raw == "-inf" : return DynamicValue.from_double(f64_from_bits(0xfff0000000000000))
+            if raw == "nan" : return DynamicValue.from_double(f64_from_bits(0x7ff8000000000000))
+            let v = json_parse_f64(raw) ! return null
+            return DynamicValue.from_double(v)
+        }
+        "bool" => {
+            if raw == "true" : return DynamicValue.from_bool(true)
+            if raw == "false" : return DynamicValue.from_bool(false)
+            return null
+        }
+        "string" => return DynamicValue.from_string(raw)
+        "bytes" => return DynamicValue.from_bytes(raw)
+        default => {
+            let edesc = msg.resolve_enum(type_name) ?? return null
+            let ev = edesc.value_by_name(raw)
+            if isset(ev) : return DynamicValue.from_enum(ev.number)
+            let num = json_parse_i32(raw) ! return null
+            return DynamicValue.from_enum(num)
+        }
     }
 }

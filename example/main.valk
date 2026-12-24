@@ -23,7 +23,7 @@ message User {
 }
 "
     let file = protobuf.parse_proto(schema) ! panic("Parse error at %{E.line}:%{E.column}: %{E.message}")
-    let user_desc = file.find_message("User") ?! panic("User message not found")
+    let user_desc = file.find_message("User") ?? panic("User message not found")
 
     // 2. Encode & decode dynamically without codegen
     let dyn = protobuf.DynamicMessage.new(user_desc, file)
@@ -52,7 +52,7 @@ message User {
 
     let r = protobuf.Reader.new(w.into_bytes())
     while true {
-        let tag = (r.next_tag() ! panic(E.message)) ?! break
+        let tag = (r.next_tag() ! panic(E.message)) ?? break
         let field_num, wt = tag
         match field_num {
             1 => println("Wire field 1 (sint32): %{r.read_sint32() ! panic(E.message)}")

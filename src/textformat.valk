@@ -1,0 +1,745 @@
+/// Configuration options for Protocol Buffers TextFormat (`textproto`) encoding and decoding.
++ class TextFormatOptions {
+    /// Format output across multiple lines with indentation.
+    + pretty: bool (false)
+    /// Indentation string per nesting level when `pretty` is true.
+    + indent: String ("  ")
+    /// Ignore unknown field names when parsing TextFormat.
+    + ignore_unknown_fields: bool (false)
+    /// Emit preserved unknown fields by numeric tag when formatting.
+    + emit_unknown_fields: bool (false)
+}
+
+/// Formats `msg` into Protocol Buffers TextFormat (`textproto`).
++ fn format_text(msg: DynamicMessage, options: ?TextFormatOptions (null)) String {
+    let opts = options ?? TextFormatOptions {}
+    let buf = ByteBuffer.new(128)
+    write_text_message(msg, opts, buf, 0)
+    return buf.into_string()
+}
+
+/// Parses Protocol Buffers TextFormat (`textproto`) into a `DynamicMessage`.
++ fn parse_text(
+    descriptor: MessageDescriptor,
+    text: String,
+    file: ?FileDescriptor (null),
+    options: ?TextFormatOptions (null),
+    registry: ?SchemaRegistry (null)
+) DynamicMessage !Error {
+    let opts = options ?? TextFormatOptions {}
+    let p = TextParser.new(text, opts)
+    let msg = DynamicMessage.new(descriptor, file, registry)
+    p.parse_message_body(msg, 0, 0) !>
+    p.skip_ws()
+    if !p.is_eof() {
+        throw .syntax_error("Unexpected trailing content in TextFormat", p.pos, p.line, p.col)
+    }
+    return msg
+}
+
+fn write_text_indent(buf: ByteBuffer, indent: String, depth: uint) {
+    let i: uint = 0
+    while i < depth {
+        buf.write(indent)
+        i += 1
+    }
+}
+
+fn write_text_escaped_string(buf: ByteBuffer, s: String) {
+    buf.write_byte('"')
+    let i: uint = 0
+    while i < s.bytes {
+        let b = s.get(i)
+        match b {
+            '"' => buf.write("\\\"")
+            '\\' => buf.write("\\\\")
+            '\n' => buf.write("\\n")
+            '\r' => buf.write("\\r")
+            '\t' => buf.write("\\t")
+            default => {
+                if b >= 0x20 && b < 0x7f {
+                    buf.write_byte(b)
+                } else {
+                    buf.write_byte('\\')
+                    buf.write_byte(('0' + ((b >> 6) & 7)).to(u8))
+                    buf.write_byte(('0' + ((b >> 3) & 7)).to(u8))
+                    buf.write_byte(('0' + (b & 7)).to(u8))
+                }
+            }
+        }
+        i += 1
+    }
+    buf.write_byte('"')
+}
+
+fn write_text_f32(buf: ByteBuffer, v: f32) {
+    let bits = f32_to_bits(v)
+    let exp = (bits >> 23) & 0xff
+    let mant = bits & 0x7fffff
+    if exp == 0xff {
+        if mant != 0 {
+            buf.write("nan")
+        } else if (bits & 0x80000000) != 0 {
+            buf.write("-inf")
+        } else {
+            buf.write("inf")
+        }
+        return
+    }
+    buf.write("%{v}")
+}
+
+fn write_text_f64(buf: ByteBuffer, v: f64) {
+    let bits = f64_to_bits(v)
+    let exp = (bits >> 52) & 0x7ff
+    let mant = bits & 0xfffffffffffff
+    if exp == 0x7ff {
+        if mant != 0 {
+            buf.write("nan")
+        } else if (bits & 0x8000000000000000) != 0 {
+            buf.write("-inf")
+        } else {
+            buf.write("inf")
+        }
+        return
+    }
+    buf.write("%{v}")
+}
+
+fn write_text_i64(buf: ByteBuffer, v: i64) {
+    if v < 0 {
+        buf.write_byte('-')
+        let mag: u64 = (0 - (v + 1)).to(u64) + 1
+        buf.write_uint_ascii(mag.to(uint))
+    } else {
+        buf.write_uint_ascii(v.to(uint))
+    }
+}
+
+fn write_text_scalar(msg: DynamicMessage, type_name: String, val: DynamicValue, buf: ByteBuffer) {
+    match type_name {
+        "int32", "sint32", "sfixed32" => write_text_i64(buf, val.int32_value.to(i64))
+        "int64", "sint64", "sfixed64" => write_text_i64(buf, val.int64_value)
+        "uint32", "fixed32" => buf.write_uint_ascii(val.uint32_value.to(uint))
+        "uint64", "fixed64" => buf.write_uint_ascii(val.uint64_value.to(uint))
+        "float" => write_text_f32(buf, val.float_value)
+        "double" => write_text_f64(buf, val.double_value)
+        "bool" => buf.write(val.bool_value ? "true" : "false")
+        "string", "bytes" => write_text_escaped_string(buf, val.string_value)
+        default => {
+            let edesc = msg.resolve_enum(type_name)
+            if isset(edesc) {
+                let ev = edesc.value_by_number(val.int32_value)
+                if isset(ev) {
+                    buf.write(ev.name)
+                    return
+                }
+            }
+            write_text_i64(buf, val.int32_value.to(i64))
+        }
+    }
+}
+
+fn write_text_field_entry(msg: DynamicMessage, fname: String, type_name: String, val: DynamicValue, opts: TextFormatOptions, buf: ByteBuffer, depth: uint, first: bool) {
+    if !first {
+        if opts.pretty : buf.write_byte('\n')
+        else : buf.write_byte(' ')
+    }
+    if opts.pretty : write_text_indent(buf, opts.indent, depth)
+    buf.write(fname)
+
+    if val.kind == DynamicKind.message_val {
+        let sub = val.message_value
+        if opts.pretty {
+            buf.write(" {\n")
+            if isset(sub) {
+                let start_len = buf.length
+                write_text_message(sub, opts, buf, depth + 1)
+                if buf.length > start_len : buf.write_byte('\n')
+            }
+            write_text_indent(buf, opts.indent, depth)
+            buf.write_byte('}')
+        } else {
+            buf.write(" {")
+            if isset(sub) {
+                let start_len = buf.length
+                buf.write_byte(' ')
+                let inner_start = buf.length
+                write_text_message(sub, opts, buf, depth + 1)
+                if buf.length == inner_start {
+                    buf.truncate(start_len)
+                } else {
+                    buf.write_byte(' ')
+                }
+            }
+            buf.write_byte('}')
+        }
+        return
+    }
+
+    buf.write(": ")
+    write_text_scalar(msg, type_name, val, buf)
+}
+
+fn write_text_message(msg: DynamicMessage, opts: TextFormatOptions, buf: ByteBuffer, depth: uint) {
+    let first = true
+    let proto3 = msg.is_proto3()
+    each msg.descriptor.fields as field {
+        let val = msg.get(field.name)
+        if !isset(val) : continue
+
+        if field.is_map {
+            each val.map_value as entry {
+                if !first {
+                    if opts.pretty : buf.write_byte('\n')
+                    else : buf.write_byte(' ')
+                }
+                first = false
+                if opts.pretty : write_text_indent(buf, opts.indent, depth)
+                buf.write(field.name)
+                if opts.pretty {
+                    buf.write(" {\n")
+                    write_text_indent(buf, opts.indent, depth + 1)
+                    buf.write("key: ")
+                    write_text_scalar(msg, field.map_key_type, entry.key, buf)
+                    buf.write_byte('\n')
+                    write_text_field_entry(msg, "value", field.map_value_type, entry.value, opts, buf, depth + 1, true)
+                    buf.write_byte('\n')
+                    write_text_indent(buf, opts.indent, depth)
+                    buf.write_byte('}')
+                } else {
+                    buf.write(" { key: ")
+                    write_text_scalar(msg, field.map_key_type, entry.key, buf)
+                    buf.write_byte(' ')
+                    write_text_field_entry(msg, "value", field.map_value_type, entry.value, opts, buf, depth + 1, true)
+                    buf.write(" }")
+                }
+            }
+            continue
+        }
+
+        if field.is_repeated {
+            each val.list_value as item {
+                write_text_field_entry(msg, field.name, field.type_name, item, opts, buf, depth, first)
+                first = false
+            }
+            continue
+        }
+
+        let explicit = !proto3 || field.is_required || field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
+        if !explicit && val.is_zero_value() : continue
+        write_text_field_entry(msg, field.name, field.type_name, val, opts, buf, depth, first)
+        first = false
+    }
+
+    if opts.emit_unknown_fields && msg.unknown_fields.length > 0 {
+        let unknowns = parse_unknown_fields(msg.unknown_fields) ! return
+        each unknowns as u {
+            if !first {
+                if opts.pretty : buf.write_byte('\n')
+                else : buf.write_byte(' ')
+            }
+            first = false
+            if opts.pretty : write_text_indent(buf, opts.indent, depth)
+            buf.write("%{u.field_number}: ")
+            match u.wire_type {
+                WireType.varint => buf.write_uint_ascii(u.varint_value.to(uint))
+                WireType.fixed32 => buf.write("0x%{u.fixed32_value}")
+                WireType.fixed64 => buf.write("0x%{u.fixed64_value}")
+                WireType.len => write_text_escaped_string(buf, u.bytes_value)
+            }
+        }
+    }
+}
+
+class TextParser {
+    src: String
+    pos: uint (0)
+    line: uint (1)
+    col: uint (1)
+    opts: TextFormatOptions
+
+    static fn new(src: String, opts: TextFormatOptions) TextParser {
+        return TextParser { src: src, opts: opts }
+    }
+
+    fn is_eof() bool {
+        return this.pos >= this.src.bytes
+    }
+
+    fn peek(delta: uint (0)) u8 {
+        let idx = this.pos + delta
+        if idx >= this.src.bytes : return 0
+        return this.src.get(idx)
+    }
+
+    fn advance() u8 {
+        if this.pos >= this.src.bytes : return 0
+        let ch = this.src.get(this.pos)
+        this.pos += 1
+        if ch == '\n' {
+            this.line += 1
+            this.col = 1
+        } else {
+            this.col += 1
+        }
+        return ch
+    }
+
+    fn skip_ws() {
+        while !this.is_eof() {
+            let ch = this.peek()
+            if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+                this.advance()
+                continue
+            }
+            if ch == '#' {
+                while !this.is_eof() && this.peek() != '\n' : this.advance()
+                continue
+            }
+            break
+        }
+    }
+
+    fn read_ident() String !Error {
+        this.skip_ws()
+        let start_pos = this.pos
+        let start_line = this.line
+        let start_col = this.col
+        if this.is_eof() || !is_ident_start(this.peek()) {
+            throw .syntax_error("Expected identifier in TextFormat", start_pos, start_line, start_col)
+        }
+        let buf = ByteBuffer.new(32)
+        while !this.is_eof() && is_ident_cont(this.peek()) {
+            buf.write_byte(this.advance())
+        }
+        return buf.into_string()
+    }
+
+    fn read_string_lit() String !Error {
+        this.skip_ws()
+        let buf = ByteBuffer.new(32)
+        let read_any = false
+        while !this.is_eof() {
+            let quote = this.peek()
+            if quote != '"' && quote != '\'' : break
+            read_any = true
+            let start_pos = this.pos
+            let start_line = this.line
+            let start_col = this.col
+            this.advance()
+            let closed = false
+            while !this.is_eof() {
+                let c = this.advance()
+                if c == quote {
+                    closed = true
+                    break
+                }
+                if c == '\n' || c == '\r' {
+                    throw .syntax_error("Unterminated string literal in TextFormat", start_pos, start_line, start_col)
+                }
+                if c == '\\' {
+                    if this.is_eof() {
+                        throw .syntax_error("Unterminated escape in TextFormat string", this.pos, this.line, this.col)
+                    }
+                    let esc = this.advance()
+                    match esc {
+                        'n' => buf.write_byte('\n')
+                        'r' => buf.write_byte('\r')
+                        't' => buf.write_byte('\t')
+                        '\\' => buf.write_byte('\\')
+                        '"' => buf.write_byte('"')
+                        '\'' => buf.write_byte('\'')
+                        'a' => buf.write_byte(0x07)
+                        'b' => buf.write_byte(0x08)
+                        'f' => buf.write_byte(0x0c)
+                        'v' => buf.write_byte(0x0b)
+                        'x', 'X' => {
+                            let d1 = hex_val(this.advance())
+                            if d1 < 0 : throw .syntax_error("Invalid hex escape in TextFormat", this.pos, this.line, this.col)
+                            let val = d1
+                            if !this.is_eof() {
+                                let d2 = hex_val(this.peek())
+                                if d2 >= 0 {
+                                    this.advance()
+                                    val = (d1 << 4) | d2
+                                }
+                            }
+                            buf.write_byte(val.to(u8))
+                        }
+                        'u' => {
+                            let cp = this.read_hex_digits(4) !>
+                            write_utf8_codepoint(buf, cp)
+                        }
+                        'U' => {
+                            let cp = this.read_hex_digits(8) !>
+                            if cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) {
+                                throw .syntax_error("Invalid Unicode code point in TextFormat", this.pos, this.line, this.col)
+                            }
+                            write_utf8_codepoint(buf, cp)
+                        }
+                        default => {
+                            if esc >= '0' && esc <= '7' {
+                                let val: i32 = (esc - '0').to(i32)
+                                let n: uint = 0
+                                while n < 2 && !this.is_eof() {
+                                    let p = this.peek()
+                                    if p >= '0' && p <= '7' {
+                                        this.advance()
+                                        val = (val << 3) | (p - '0').to(i32)
+                                        n += 1
+                                    } else {
+                                        break
+                                    }
+                                }
+                                buf.write_byte((val & 0xff).to(u8))
+                            } else {
+                                buf.write_byte(esc)
+                            }
+                        }
+                    }
+                } else {
+                    buf.write_byte(c)
+                }
+            }
+            if !closed {
+                throw .syntax_error("Unterminated string literal in TextFormat", start_pos, start_line, start_col)
+            }
+            this.skip_ws()
+        }
+        if !read_any {
+            throw .syntax_error("Expected string literal in TextFormat", this.pos, this.line, this.col)
+        }
+        return buf.into_string()
+    }
+
+    fn read_hex_digits(count: uint) u32 !Error {
+        let val: u32 = 0
+        let i: uint = 0
+        while i < count {
+            if this.is_eof() : throw .syntax_error("Truncated Unicode escape in TextFormat", this.pos, this.line, this.col)
+            let d = hex_val(this.advance())
+            if d < 0 : throw .syntax_error("Invalid hex digit in TextFormat escape", this.pos, this.line, this.col)
+            val = (val << 4) | d.to(u32)
+            i += 1
+        }
+        return val
+    }
+
+    fn read_scalar_token() String !Error {
+        this.skip_ws()
+        let start_pos = this.pos
+        let start_line = this.line
+        let start_col = this.col
+        let buf = ByteBuffer.new(32)
+        if !this.is_eof() && (this.peek() == '-' || this.peek() == '+') {
+            buf.write_byte(this.advance())
+        }
+        while !this.is_eof() {
+            let ch = this.peek()
+            if is_ident_cont(ch) || ch == '.' {
+                buf.write_byte(this.advance())
+            } else if (ch == '+' || ch == '-') && buf.length > 0 {
+                let prev = buf.get(buf.length - 1)
+                if prev == 'e' || prev == 'E' : buf.write_byte(this.advance())
+                else : break
+            } else {
+                break
+            }
+        }
+        if buf.length == 0 {
+            throw .syntax_error("Expected scalar value in TextFormat", start_pos, start_line, start_col)
+        }
+        return buf.into_string()
+    }
+
+    fn parse_message_body(msg: DynamicMessage, close_char: u8, depth: uint) !Error {
+        if depth > MAX_DEPTH {
+            throw .depth_limit("TextFormat nesting depth exceeded limit of %{MAX_DEPTH}", this.pos)
+        }
+        while true {
+            this.skip_ws()
+            if this.is_eof() {
+                if close_char != 0 {
+                    throw .syntax_error("Unterminated message block in TextFormat", this.pos, this.line, this.col)
+                }
+                return
+            }
+            if close_char != 0 && this.peek() == close_char {
+                this.advance()
+                return
+            }
+
+            let fname_pos = this.pos
+            let fname_line = this.line
+            let fname_col = this.col
+            let fname = this.read_ident() !>
+            let field = msg.descriptor.field_by_name(fname)
+            if !isset(field) {
+                if !this.opts.ignore_unknown_fields {
+                    throw .syntax_error("Unknown field '%{fname}' on message '%{msg.descriptor.name}'", fname_pos, fname_line, fname_col)
+                }
+                this.skip_unknown_value(depth + 1) !>
+                this.consume_optional_sep()
+                continue
+            }
+
+            this.skip_ws()
+            if this.peek() == ':' : this.advance()
+            this.skip_ws()
+
+            if field.is_map {
+                if this.peek() == '[' {
+                    this.advance()
+                    while true {
+                        this.skip_ws()
+                        if this.peek() == ']' { this.advance() ; break }
+                        let k, v = this.parse_map_entry(msg, field, depth + 1) !>
+                        msg.set_map_entry(field.name, k, v)
+                        this.skip_ws()
+                        if this.peek() == ',' { this.advance() }
+                        else if this.peek() == ']' { this.advance() ; break }
+                        else : throw .syntax_error("Expected ',' or ']' in TextFormat map list", this.pos, this.line, this.col)
+                    }
+                } else {
+                    let k, v = this.parse_map_entry(msg, field, depth + 1) !>
+                    msg.set_map_entry(field.name, k, v)
+                }
+                this.consume_optional_sep()
+                continue
+            }
+
+            if field.is_repeated {
+                let existing = msg.get(field.name)
+                let items: Array[DynamicValue] = isset(existing) ? existing.list_value : Array[DynamicValue]{}
+                if !isset(existing) : msg.fields.set(field.name, DynamicValue.from_list(items))
+                if this.peek() == '[' {
+                    this.advance()
+                    while true {
+                        this.skip_ws()
+                        if this.peek() == ']' { this.advance() ; break }
+                        items.append(this.parse_single_value(msg, field.type_name, depth + 1) !>)
+                        this.skip_ws()
+                        if this.peek() == ',' { this.advance() }
+                        else if this.peek() == ']' { this.advance() ; break }
+                        else : throw .syntax_error("Expected ',' or ']' in TextFormat list", this.pos, this.line, this.col)
+                    }
+                } else {
+                    items.append(this.parse_single_value(msg, field.type_name, depth + 1) !>)
+                }
+                this.consume_optional_sep()
+                continue
+            }
+
+            // Singular or oneof field
+            if !is_scalar_type(field.type_name) && !msg.is_enum_type(field.type_name) {
+                let sub_desc, sub_file = msg.resolve_message_with_file(field.type_name)
+                if !isset(sub_desc) {
+                    throw .unknown_type("Unknown message type '%{field.type_name}' for field '%{field.name}'", this.pos)
+                }
+                let close = this.expect_message_open() !>
+                if field.is_oneof : msg.clear_oneof(field.oneof_name, field.name)
+                let prev = msg.get_message(field.name)
+                if isset(prev) {
+                    this.parse_message_body(prev, close, depth + 1) !>
+                } else {
+                    let sub_msg = DynamicMessage.new(sub_desc, sub_file, msg.registry, msg.preserve_unknown_fields)
+                    this.parse_message_body(sub_msg, close, depth + 1) !>
+                    msg.fields.set(field.name, DynamicValue.from_message(sub_msg))
+                }
+            } else {
+                let v = this.parse_single_value(msg, field.type_name, depth + 1) !>
+                msg.set(field.name, v)
+            }
+            this.consume_optional_sep()
+        }
+    }
+
+    fn expect_message_open() u8 !Error {
+        this.skip_ws()
+        let ch = this.peek()
+        if ch == '{' {
+            this.advance()
+            return '}'
+        }
+        if ch == '<' {
+            this.advance()
+            return '>'
+        }
+        throw .syntax_error("Expected '{' or '<' to start message in TextFormat", this.pos, this.line, this.col)
+    }
+
+    fn consume_optional_sep() {
+        this.skip_ws()
+        if this.peek() == ',' || this.peek() == ';' : this.advance()
+    }
+
+    fn parse_map_entry(msg: DynamicMessage, field: FieldDescriptor, depth: uint) (DynamicValue, DynamicValue) !Error {
+        let close = this.expect_message_open() !>
+        let key = default_dynamic_value(field.map_key_type)
+        let val = default_dynamic_value(field.map_value_type)
+        let val_is_msg = !is_scalar_type(field.map_value_type) && !msg.is_enum_type(field.map_value_type)
+        if val_is_msg {
+            let vd, vf = msg.resolve_message_with_file(field.map_value_type)
+            let vdesc = vd ?? throw .unknown_type("Unknown map value type '%{field.map_value_type}'", this.pos)
+            val = DynamicValue.from_message(DynamicMessage.new(vdesc, vf, msg.registry, msg.preserve_unknown_fields))
+        }
+        while true {
+            this.skip_ws()
+            if this.is_eof() : throw .syntax_error("Unterminated map entry in TextFormat", this.pos, this.line, this.col)
+            if this.peek() == close {
+                this.advance()
+                break
+            }
+            let part = this.read_ident() !>
+            this.skip_ws()
+            if this.peek() == ':' : this.advance()
+            if part == "key" {
+                key = this.parse_single_value(msg, field.map_key_type, depth + 1) !>
+            } else if part == "value" {
+                val = this.parse_single_value(msg, field.map_value_type, depth + 1) !>
+            } else {
+                throw .syntax_error("Unexpected field '%{part}' inside TextFormat map entry", this.pos, this.line, this.col)
+            }
+            this.consume_optional_sep()
+        }
+        return (key, val)
+    }
+
+    fn parse_single_value(msg: DynamicMessage, type_name: String, depth: uint) DynamicValue !Error {
+        this.skip_ws()
+        match type_name {
+            "string" => return DynamicValue.from_string(this.read_string_lit() !>)
+            "bytes" => return DynamicValue.from_bytes(this.read_string_lit() !>)
+            "bool" => {
+                let tok = this.read_scalar_token() !>
+                if tok == "true" || tok == "True" || tok == "t" || tok == "1" : return DynamicValue.from_bool(true)
+                if tok == "false" || tok == "False" || tok == "f" || tok == "0" : return DynamicValue.from_bool(false)
+                throw .invalid_value("Invalid TextFormat bool '%{tok}'", this.pos)
+            }
+            "int32", "sint32", "sfixed32" => {
+                let v = this.parse_signed_int() !>
+                if v < -2147483648 || v > 2147483647 : throw .invalid_value("TextFormat int32 out of range: %{v}", this.pos)
+                return DynamicValue.from_int32(v.to(i32))
+            }
+            "int64", "sint64", "sfixed64" => {
+                return DynamicValue.from_int64(this.parse_signed_int() !>)
+            }
+            "uint32", "fixed32" => {
+                let v = this.parse_unsigned_int() !>
+                if v > 4294967295 : throw .invalid_value("TextFormat uint32 out of range: %{v}", this.pos)
+                return DynamicValue.from_uint32(v.to(u32))
+            }
+            "uint64", "fixed64" => {
+                return DynamicValue.from_uint64(this.parse_unsigned_int() !>)
+            }
+            "float" => {
+                let tok = this.read_scalar_token() !>
+                if tok == "inf" || tok == "infinity" || tok == "Inf" || tok == "Infinity" : return DynamicValue.from_float(f32_from_bits(0x7f800000))
+                if tok == "-inf" || tok == "-infinity" || tok == "-Inf" || tok == "-Infinity" : return DynamicValue.from_float(f32_from_bits(0xff800000))
+                if tok == "nan" || tok == "NaN" || tok == "-nan" : return DynamicValue.from_float(f32_from_bits(0x7fc00000))
+                let clean = tok.ends_with("f") || tok.ends_with("F") ? tok.range(0, tok.bytes - 1) : tok
+                return DynamicValue.from_float(json_parse_f32(clean) !>)
+            }
+            "double" => {
+                let tok = this.read_scalar_token() !>
+                if tok == "inf" || tok == "infinity" || tok == "Inf" || tok == "Infinity" : return DynamicValue.from_double(f64_from_bits(0x7ff0000000000000))
+                if tok == "-inf" || tok == "-infinity" || tok == "-Inf" || tok == "-Infinity" : return DynamicValue.from_double(f64_from_bits(0xfff0000000000000))
+                if tok == "nan" || tok == "NaN" || tok == "-nan" : return DynamicValue.from_double(f64_from_bits(0x7ff8000000000000))
+                return DynamicValue.from_double(json_parse_f64(tok) !>)
+            }
+            default => {
+                let sub_desc, sub_file = msg.resolve_message_with_file(type_name)
+                if isset(sub_desc) {
+                    let close = this.expect_message_open() !>
+                    let sub_msg = DynamicMessage.new(sub_desc, sub_file, msg.registry, msg.preserve_unknown_fields)
+                    this.parse_message_body(sub_msg, close, depth + 1) !>
+                    return DynamicValue.from_message(sub_msg)
+                }
+                let edesc = msg.resolve_enum(type_name)
+                if isset(edesc) {
+                    let tok = this.read_scalar_token() !>
+                    let ev = edesc.value_by_name(tok)
+                    if isset(ev) : return DynamicValue.from_enum(ev.number)
+                    let neg = tok.starts_with("-")
+                    let body = neg ? tok.range(1, tok.bytes) : tok
+                    let num = parse_proto_int(body, neg, this.pos, this.line, this.col) ! throw .invalid_value("Unknown enum value '%{tok}' for '%{edesc.name}'", this.pos)
+                    return DynamicValue.from_enum(num.to(i32))
+                }
+                throw .unknown_type("Unknown protobuf type '%{type_name}' in TextFormat", this.pos)
+            }
+        }
+    }
+
+    fn parse_signed_int() i64 !Error {
+        let tok = this.read_scalar_token() !>
+        let neg = tok.starts_with("-")
+        let body = (neg || tok.starts_with("+")) ? tok.range(1, tok.bytes) : tok
+        if body.bytes == 0 : throw .invalid_value("Invalid integer '%{tok}' in TextFormat", this.pos)
+        return parse_proto_int(body, neg, this.pos, this.line, this.col) !>
+    }
+
+    fn parse_unsigned_int() u64 !Error {
+        let tok = this.read_scalar_token() !>
+        if tok.starts_with("-") : throw .invalid_value("Negative integer '%{tok}' for unsigned TextFormat field", this.pos)
+        let body = tok.starts_with("+") ? tok.range(1, tok.bytes) : tok
+        if body.bytes == 0 : throw .invalid_value("Invalid unsigned integer '%{tok}' in TextFormat", this.pos)
+        let base: u64 = 10
+        let start: uint = 0
+        if body.bytes > 2 && (body.starts_with("0x") || body.starts_with("0X")) {
+            base = 16
+            start = 2
+        } else if body.bytes > 1 && body.starts_with("0") {
+            base = 8
+            start = 1
+        }
+        let max_u64: u64 = 0xffffffffffffffff
+        let acc: u64 = 0
+        let i = start
+        while i < body.bytes {
+            let d = hex_val(body.get(i))
+            if d < 0 || d.to(u64) >= base : throw .invalid_value("Invalid unsigned integer '%{tok}' in TextFormat", this.pos)
+            let d64 = d.to(u64)
+            if acc > (max_u64 - d64) / base : throw .invalid_value("Unsigned integer '%{tok}' out of uint64 range", this.pos)
+            acc = acc * base + d64
+            i += 1
+        }
+        return acc
+    }
+
+    fn skip_unknown_value(depth: uint) !Error {
+        if depth > MAX_DEPTH : throw .depth_limit("TextFormat nesting depth exceeded limit", this.pos)
+        this.skip_ws()
+        if this.peek() == ':' : this.advance()
+        this.skip_ws()
+        let ch = this.peek()
+        if ch == '{' || ch == '<' {
+            let close: u8 = ch == '{' ? '}' : '>'
+            this.advance()
+            while true {
+                this.skip_ws()
+                if this.is_eof() : throw .syntax_error("Unterminated unknown block in TextFormat", this.pos, this.line, this.col)
+                if this.peek() == close { this.advance() ; return }
+                let _ = this.read_ident() !>
+                this.skip_unknown_value(depth + 1) !>
+                this.consume_optional_sep()
+            }
+        }
+        if ch == '[' {
+            this.advance()
+            while true {
+                this.skip_ws()
+                if this.is_eof() : throw .syntax_error("Unterminated unknown list in TextFormat", this.pos, this.line, this.col)
+                if this.peek() == ']' { this.advance() ; return }
+                this.skip_unknown_value(depth + 1) !>
+                this.skip_ws()
+                if this.peek() == ',' : this.advance()
+            }
+        }
+        if ch == '"' || ch == '\'' {
+            let _ = this.read_string_lit() !>
+            return
+        }
+        let _ = this.read_scalar_token() !>
+    }
+}

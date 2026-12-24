@@ -1,0 +1,228 @@
+use protobuf
+
+test "Well-Known Type wrappers: wire, JSON, lifecycle methods" {
+    let dw = protobuf.DoubleValue { value: 3.25 }
+    assert(dw.proto_size() == dw.to_proto_bytes().bytes)
+    let dw_dec = protobuf.DoubleValue.decode_proto_slice(dw.to_proto_bytes()) ! { assert(false) return }
+    assert(dw.equals(dw_dec) && dw.clone().equals(dw))
+    assert(dw.to_json() == "3.25")
+    assert((protobuf.DoubleValue.from_json("3.25") ! { assert(false) return }).value == 3.25)
+
+    let fw = protobuf.FloatValue { value: -1.5 }
+    assert(fw.proto_size() == fw.to_proto_bytes().bytes)
+    assert((protobuf.FloatValue.decode_proto(fw.to_proto_bytes()) ! { assert(false) return }).equals(fw))
+    assert((protobuf.FloatValue.from_json("\"-Infinity\"") ! { assert(false) return }).to_json() == "\"-Infinity\"")
+
+    let i64w = protobuf.Int64Value { value: -9007199254740993 }
+    assert(i64w.proto_size() == i64w.to_proto_bytes().bytes)
+    assert(i64w.to_json() == "\"-9007199254740993\"")
+    let i64_dec = protobuf.Int64Value.from_json(i64w.to_json()) ! { assert(false) return }
+    assert(i64_dec.equals(i64w))
+
+    let u64w = protobuf.UInt64Value { value: 0xffffffffffffffff }
+    assert(u64w.proto_size() == u64w.to_proto_bytes().bytes)
+    assert(u64w.to_json() == "\"18446744073709551615\"")
+    assert((protobuf.UInt64Value.from_json(u64w.to_json()) ! { assert(false) return }).equals(u64w))
+
+    let i32w = protobuf.Int32Value { value: -42 }
+    assert(i32w.proto_size() == i32w.to_proto_bytes().bytes)
+    assert((protobuf.Int32Value.decode_proto_slice(i32w.to_proto_bytes()) ! { assert(false) return }).equals(i32w))
+    assert((protobuf.Int32Value.from_json("-42") ! { assert(false) return }).value == -42)
+
+    let u32w = protobuf.UInt32Value { value: 12345 }
+    assert(u32w.proto_size() == u32w.to_proto_bytes().bytes)
+    assert((protobuf.UInt32Value.from_json("12345") ! { assert(false) return }).equals(u32w))
+
+    let bw = protobuf.BoolValue { value: true }
+    assert(bw.proto_size() == bw.to_proto_bytes().bytes)
+    assert(bw.to_json() == "true")
+    let bw2 = protobuf.BoolValue {}
+    bw2.merge_from(bw)
+    assert(bw2.value == true)
+    bw2.clear()
+    assert(bw2.value == false)
+
+    let sw = protobuf.StringValue { value: "hello" }
+    let buf = ByteBuffer.new(16)
+    sw.encode_to(buf)
+    assert(buf.length == sw.proto_size())
+    assert((protobuf.StringValue.decode_proto(buf) ! { assert(false) return }).equals(sw))
+    assert((protobuf.StringValue.from_json("\"hello\"") ! { assert(false) return }).equals(sw))
+
+    let byw = protobuf.BytesValue { value: "raw\x00bytes" }
+    assert(byw.proto_size() == byw.to_proto_bytes().bytes)
+    assert((protobuf.BytesValue.decode_proto_slice(byw.to_proto_bytes()) ! { assert(false) return }).equals(byw))
+    assert((protobuf.BytesValue.from_json(byw.to_json()) ! { assert(false) return }).equals(byw))
+}
+
+test "Well-Known Types Struct, Value, ListValue, NullValue wire and JSON round-trip" {
+    let lv = protobuf.ListValue {}
+    lv.append(protobuf.Value.null_value())
+    lv.append(protobuf.Value.from_number(42.5))
+    lv.append(protobuf.Value.from_string("abc"))
+    lv.append(protobuf.Value.from_bool(true))
+    assert(lv.length == 4)
+
+    let inner = protobuf.Struct {}
+    inner.set("flag", protobuf.Value.from_bool(false))
+
+    let st = protobuf.Struct {}
+    st.set("items", protobuf.Value.from_list(lv))
+    st.set("meta", protobuf.Value.from_struct(inner))
+    st.set("empty", protobuf.Value.null_value())
+    assert(st.has("items") && isset(st.get("meta")))
+
+    let wire = st.to_proto_bytes()
+    assert(wire.bytes == st.proto_size())
+    let dec = protobuf.Struct.decode_proto_slice(wire) ! { assert(false) return }
+    assert(dec.equals(st))
+
+    // JSON round-trip
+    let jstr = st.to_json()
+    let jdec = protobuf.Struct.from_json(jstr) ! { assert(false) return }
+    assert(jdec.equals(st))
+
+    // Clone, merge_from, clear
+    let cp = st.clone()
+    assert(cp.equals(st))
+    let merged = protobuf.Struct {}
+    merged.set("a", protobuf.Value.from_number(1.0))
+    merged.merge_from(st)
+    assert(merged.has("a") && merged.has("items"))
+    merged.remove("a")
+    assert(!merged.has("a"))
+    merged.clear()
+    assert(merged.fields.length == 0)
+
+    // NullValue helpers
+    assert(protobuf.NullValue_from_proto(0) == protobuf.NullValue.NULL_VALUE)
+    assert(protobuf.NullValue_to_json_name(protobuf.NullValue.NULL_VALUE) == "NULL_VALUE")
+    let nv = protobuf.NullValue_from_json("NULL_VALUE") ! { assert(false) return }
+    assert(nv == protobuf.NullValue.NULL_VALUE)
+    let nv2 = protobuf.NullValue_from_json(0) ! { assert(false) return }
+    assert(nv2 == protobuf.NullValue.NULL_VALUE)
+}
+
+test "Timestamp, Duration, Any, and FieldMask ergonomic helpers and canonical Any JSON" {
+    // Timestamp millis/nanos including negative pre-1970 values
+    let t_neg = protobuf.Timestamp.from_millis(-1)
+    assert(t_neg.seconds == -1 && t_neg.nanos == 999000000)
+    assert(t_neg.to_millis() == -1 && t_neg.is_valid())
+
+    let t_pos = protobuf.Timestamp.from_nanos(1700000000123456789)
+    assert(t_pos.seconds == 1700000000 && t_pos.nanos == 123456789)
+    assert(t_pos.to_nanos() == 1700000000123456789)
+    assert(t_neg.compare(t_pos) == -1 && t_pos.compare(t_neg) == 1 && t_pos.compare(t_pos.clone()) == 0)
+
+    let bad_ts = protobuf.Timestamp { seconds: 0, nanos: -1 }
+    assert(!bad_ts.is_valid())
+
+    let d1 = protobuf.Duration.from_millis(1500)
+    assert(d1.seconds == 1 && d1.nanos == 500000000 && d1.to_millis() == 1500 && d1.is_valid())
+    let d_neg = protobuf.Duration.from_millis(-2250)
+    assert(d_neg.seconds == -2 && d_neg.nanos == -250000000 && d_neg.to_millis() == -2250 && d_neg.is_valid())
+    assert(d_neg.compare(d1) == -1)
+    assert(!(protobuf.Duration { seconds: 1, nanos: -1 }).is_valid())
+
+    let t0 = protobuf.Timestamp { seconds: 100, nanos: 800000000 }
+    let t1 = t0.add_duration(protobuf.Duration { seconds: 1, nanos: 500000000 })
+    assert(t1.seconds == 102 && t1.nanos == 300000000)
+    let diff = t1.diff(t0)
+    assert(diff.seconds == 1 && diff.nanos == 500000000)
+
+    // Any pack_default, is_type, unpack_dynamic, and canonical ProtoJSON @type
+    let reg = protobuf.SchemaRegistry.new(true)
+    let schema = "
+syntax = \"proto3\";
+package demo;
+import \"google/protobuf/any.proto\";
+import \"google/protobuf/timestamp.proto\";
+message Note {
+    string title = 1;
+    int32 priority = 2;
+}
+message Envelope {
+    google.protobuf.Any detail = 1;
+}
+"
+    let file = reg.add_source("note.proto", schema) ! { assert(false) return }
+    let note_desc = reg.find_message("demo.Note") ?? { assert(false) return }
+    let env_desc = reg.find_message("demo.Envelope") ?? { assert(false) return }
+    let any_desc = reg.find_message("google.protobuf.Any") ?? { assert(false) return }
+
+    let note = protobuf.DynamicMessage.new(note_desc, file, reg)
+    note.set_string("title", "hello")
+    note.set_int32("priority", 5)
+
+    let packed = protobuf.Any.pack_default("demo.Note", note)
+    assert(packed.is_type("demo.Note") && packed.is_type(".demo.Note"))
+    let unpacked = packed.unpack_dynamic(reg) ! { assert(false) return }
+    assert(unpacked.get_string("title") == "hello" && unpacked.get_int32("priority") == 5)
+
+    // Canonical ProtoJSON Any with regular message -> flat fields + @type
+    let dyn_any = protobuf.DynamicMessage.decode_slice(any_desc, packed.to_proto_bytes(), reg.get_file("google/protobuf/any.proto"), reg) ! { assert(false) return }
+    let env = protobuf.DynamicMessage.new(env_desc, file, reg)
+    env.set_message("detail", dyn_any)
+
+    let env_json = env.to_json()
+    assert(env_json.contains("\"@type\":\"type.googleapis.com/demo.Note\""))
+    assert(env_json.contains("\"title\":\"hello\""))
+    let env_dec = protobuf.DynamicMessage.from_json(env_desc, env_json, file, null, reg) ! { assert(false) return }
+    let det = env_dec.get_message("detail") ?? { assert(false) return }
+    assert(det.get_string("type_url") == "type.googleapis.com/demo.Note")
+    let unpacked2 = protobuf.DynamicMessage.decode_slice(note_desc, det.get_string("value"), file, reg) ! { assert(false) return }
+    assert(unpacked2.get_string("title") == "hello" && unpacked2.get_int32("priority") == 5)
+
+    // Canonical ProtoJSON Any with WKT Timestamp -> @type + value
+    let ts_any_raw = protobuf.Any.pack_default("google.protobuf.Timestamp", protobuf.Timestamp { seconds: 1700000000, nanos: 0 })
+    let dyn_ts_any = protobuf.DynamicMessage.decode_slice(any_desc, ts_any_raw.to_proto_bytes(), reg.get_file("google/protobuf/any.proto"), reg) ! { assert(false) return }
+    let ts_any_json = dyn_ts_any.to_json()
+    assert(ts_any_json.contains("\"@type\":\"type.googleapis.com/google.protobuf.Timestamp\""))
+    assert(ts_any_json.contains("\"value\":\"2023-11-14T22:13:20Z\""))
+    let ts_any_back = protobuf.DynamicMessage.from_json(any_desc, ts_any_json, reg.get_file("google/protobuf/any.proto"), null, reg) ! { assert(false) return }
+    let ts_rt = protobuf.Timestamp.decode_proto(ts_any_back.get_string("value")) ! { assert(false) return }
+    assert(ts_rt.seconds == 1700000000)
+
+    // FieldMask contains, normalize, is_valid, apply_to
+    let fm_schema = "
+syntax = \"proto3\";
+message Profile {
+    string name = 1;
+    string email = 2;
+}
+message Account {
+    int32 id = 1;
+    Profile profile = 2;
+}
+"
+    let fm_file = protobuf.parse_proto(fm_schema) ! { assert(false) return }
+    let acct_desc = fm_file.find_message("Account") ?? { assert(false) return }
+    let prof_desc = fm_file.find_message("Profile") ?? { assert(false) return }
+
+    let fm = protobuf.FieldMask.from_paths(Array[String]{ "profile", "profile.name", "id", "id" })
+    assert(fm.contains("profile.email") && fm.contains("id") && !fm.contains("other"))
+    let norm = fm.normalize()
+    assert(norm.paths.length == 2)
+    assert(norm.is_valid(acct_desc, fm_file))
+    assert(!(protobuf.FieldMask.from_paths(Array[String]{ "profile.nonexistent" })).is_valid(acct_desc, fm_file))
+
+    let src = protobuf.DynamicMessage.new(acct_desc, fm_file)
+    src.set_int32("id", 99)
+    let src_p = protobuf.DynamicMessage.new(prof_desc, fm_file)
+    src_p.set_string("name", "Alice")
+    src_p.set_string("email", "a@b.com")
+    src.set_message("profile", src_p)
+
+    let dst = protobuf.DynamicMessage.new(acct_desc, fm_file)
+    dst.set_int32("id", 1)
+    let dst_p = protobuf.DynamicMessage.new(prof_desc, fm_file)
+    dst_p.set_string("name", "Old")
+    dst_p.set_string("email", "keep@b.com")
+    dst.set_message("profile", dst_p)
+
+    let partial = protobuf.FieldMask.from_paths(Array[String]{ "profile.name" })
+    partial.apply_to(src, dst)
+    assert(dst.get_int32("id") == 1)
+    let out_p = dst.get_message("profile") ?? { assert(false) return }
+    assert(out_p.get_string("name") == "Alice" && out_p.get_string("email") == "keep@b.com")
+}

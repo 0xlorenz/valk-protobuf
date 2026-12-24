@@ -1,0 +1,231 @@
+use protobuf
+
+test "TextFormat (textproto) compact, pretty, comments, list syntax, maps, and error handling" {
+    let schema = "
+syntax = \"proto3\";
+package tf;
+
+enum State {
+    STATE_ZERO = 0;
+    STATE_OK = 1;
+}
+
+message Tag {
+    string k = 1;
+    string v = 2;
+}
+
+message Doc {
+    int32 id = 1;
+    uint64 big = 2;
+    double ratio = 3;
+    bool active = 4;
+    string title = 5;
+    bytes raw = 6;
+    State state = 7;
+    repeated int32 nums = 8;
+    repeated Tag tags = 9;
+    map<string, int32> scores = 10;
+    Tag main_tag = 11;
+}
+"
+    let file = protobuf.parse_proto(schema) ! { assert(false) return }
+    let doc_desc = file.find_message("Doc") ?? { assert(false) return }
+
+    let text_input = "
+# Leading comment
+id: -0x10;
+big: 18446744073709551615
+ratio: inf
+active: true
+title: \"hello \" \"world\\nline2\"
+raw: \"\\x00\\x01AB\"
+state: STATE_OK
+nums: [1, 2, 3]
+nums: 4
+tags < k: \"env\" v: \"prod\" >
+tags { k: \"tier\", v: \"1\" }
+scores { key: \"alice\" value: 10 }
+scores: [{ key: \"bob\" value: 20 }]
+main_tag { k: \"root\" v: \"yes\" }
+"
+    let msg = protobuf.DynamicMessage.from_text(doc_desc, text_input, file) ! {
+        println("TextFormat parse error: %{E.message}")
+        assert(false)
+        return
+    }
+    assert(msg.get_int32("id") == -16)
+    assert(msg.get_uint64("big") == 0xffffffffffffffff)
+    assert(protobuf.f64_to_bits(msg.get_double("ratio")) == 0x7ff0000000000000)
+    assert(msg.get_bool("active") == true)
+    assert(msg.get_string("title") == "hello world\nline2")
+    assert(msg.get_string("raw") == "\x00\x01AB")
+    assert(msg.get_enum("state") == 1)
+    assert(msg.get_list("nums").length == 4)
+    assert(msg.get_list("tags").length == 2)
+    assert(msg.get_map("scores").length == 2)
+    let mt = msg.get_message("main_tag") ?? { assert(false) return }
+    assert(mt.get_string("k") == "root" && mt.get_string("v") == "yes")
+
+    // Compact round-trip
+    let compact = msg.to_text()
+    assert(!compact.contains("\n"))
+    let dec_compact = protobuf.DynamicMessage.from_text(doc_desc, compact, file) ! { assert(false) return }
+    assert(dec_compact.equals(msg))
+
+    // Pretty round-trip
+    let pretty = msg.to_text(protobuf.TextFormatOptions { pretty: true })
+    assert(pretty.contains("\n") && pretty.contains("  k: \"root\""))
+    let dec_pretty = protobuf.DynamicMessage.from_text(doc_desc, pretty, file) ! { assert(false) return }
+    assert(dec_pretty.equals(msg))
+
+    // Unknown field rejected by default, ignored when ignore_unknown_fields = true
+    let caught_unk = false
+    protobuf.DynamicMessage.from_text(doc_desc, "id: 1 unknown_block { a: [1, 2] }", file) ! {
+        assert(E is .syntax_error)
+        caught_unk = true
+    }
+    assert(caught_unk)
+
+    let ignored = protobuf.DynamicMessage.from_text(
+        doc_desc,
+        "id: 7 unknown_block { a: [1, 2] } unknown_str: \"skip\"",
+        file,
+        protobuf.TextFormatOptions { ignore_unknown_fields: true }
+    ) ! { assert(false) return }
+    assert(ignored.get_int32("id") == 7)
+}
+
+test "Binary FileDescriptorSet / FileDescriptorProto full round-trip and dynamic decoding" {
+    let reg = protobuf.SchemaRegistry.new(true)
+
+    let common_src = "
+syntax = \"proto2\";
+package common.v1;
+
+enum Flag {
+    option allow_alias = true;
+    reserved 99, 100 to 105;
+    reserved \"OLD_FLAG\";
+    FLAG_ON = 1;
+    FLAG_ENABLED = 1;
+}
+
+message Meta {
+    required string source = 1;
+    optional int32 version = 2 [default = 1];
+    extensions 100 to 199;
+}
+"
+    let app_src = "
+syntax = \"proto3\";
+package app.v1;
+
+import \"common/meta.proto\";
+import public \"google/protobuf/timestamp.proto\";
+
+option go_package = \"example.com/app/v1;appv1\";
+option optimize_for = SPEED;
+
+message Order {
+    reserved 50, 60 to 65;
+    reserved \"legacy\";
+
+    message Line {
+        string sku = 1;
+        int32 qty = 2;
+    }
+
+    int64 id = 1 [json_name = \"orderId\"];
+    optional string note = 2;
+    repeated Line lines = 3;
+    map<string, int32> tags = 4;
+    common.v1.Meta meta = 5;
+    common.v1.Flag flag = 6;
+    google.protobuf.Timestamp created_at = 7;
+    oneof payment {
+        string card_id = 8;
+        string invoice_id = 9;
+    }
+}
+
+service OrderService {
+    rpc Create(Order) returns (Order);
+    rpc Watch(Order) returns (stream Order);
+}
+"
+    let _ = reg.add_source("common/meta.proto", common_src) ! { assert(false) return }
+    let app_file = reg.add_source("app/order.proto", app_src) ! { assert(false) return }
+    reg.validate_all() ! { assert(false) return }
+
+    // Encode entire SchemaRegistry to binary FileDescriptorSet
+    let fds_bytes = reg.to_descriptor_set_bytes()
+    assert(fds_bytes.bytes > 0)
+
+    // Decode back into a brand new SchemaRegistry
+    let reg2 = protobuf.SchemaRegistry.from_descriptor_set_bytes(fds_bytes) ! {
+        println("FDS decode error: %{E.message}")
+        assert(false)
+        return
+    }
+    reg2.validate_all() ! {
+        println("FDS validate_all error: %{E.message}")
+        assert(false)
+        return
+    }
+
+    // Verify proto2 file details preserved
+    let c2 = reg2.get_file("common/meta.proto") ?? { assert(false) return }
+    assert(c2.is_proto2 && c2.package_name == "common.v1")
+    let flag2 = reg2.find_enum("common.v1.Flag") ?? { assert(false) return }
+    assert(flag2.allow_alias && flag2.reserved_ranges.length == 2 && flag2.reserved_names.length == 1)
+    let meta2 = reg2.find_message("common.v1.Meta") ?? { assert(false) return }
+    assert(meta2.extension_ranges.length == 1)
+    let er = meta2.extension_ranges.get(0) ! { assert(false) return }
+    assert(er.start == 100 && er.end == 199)
+    let f_src = meta2.field_by_name("source") ?? { assert(false) return }
+    assert(f_src.is_required)
+    let f_ver = meta2.field_by_name("version") ?? { assert(false) return }
+    assert(f_ver.is_optional && (f_ver.default_value ?? "") == "1")
+
+    // Verify proto3 file details preserved (imports, options, reserved, map, oneof, proto3_optional, json_name, service)
+    let a2 = reg2.get_file("app/order.proto") ?? { assert(false) return }
+    assert(a2.is_proto3 && a2.package_name == "app.v1")
+    assert((a2.get_option("go_package") ?? "") == "example.com/app/v1;appv1")
+    assert((a2.get_option("optimize_for") ?? "") == "SPEED")
+    assert(a2.imports.length == 2)
+    assert((a2.imports.get(1) ! { assert(false) return }).is_public)
+
+    let order2 = reg2.find_message("app.v1.Order") ?? { assert(false) return }
+    assert(order2.reserved_ranges.length == 2)
+    let rr1 = order2.reserved_ranges.get(1) ! { assert(false) return }
+    assert(rr1.start == 60 && rr1.end == 65)
+    assert(order2.reserved_names.length == 1)
+    assert((order2.field_by_name("id") ?? { assert(false) return }).json_name == "orderId")
+    assert((order2.field_by_name("note") ?? { assert(false) return }).is_optional)
+    assert(!(order2.field_by_name("id") ?? { assert(false) return }).is_optional)
+    let f_tags = order2.field_by_name("tags") ?? { assert(false) return }
+    assert(f_tags.is_map && f_tags.map_key_type == "string" && f_tags.map_value_type == "int32")
+    assert(order2.oneofs.length == 1)
+    assert((order2.field_by_name("card_id") ?? { assert(false) return }).oneof_name == "payment")
+
+    let svc2 = reg2.find_service("app.v1.OrderService") ?? { assert(false) return }
+    assert(svc2.methods.length == 2)
+    let watch = svc2.method_by_name("Watch") ?? { assert(false) return }
+    assert(!watch.client_streaming && watch.server_streaming)
+
+    // Encode a DynamicMessage with original registry, decode with FDS-reconstructed registry!
+    let orig_desc = reg.find_message("app.v1.Order") ?? { assert(false) return }
+    let orig_msg = protobuf.DynamicMessage.new(orig_desc, app_file, reg)
+    orig_msg.set_int64("id", 777)
+    orig_msg.set_string("note", "")
+    orig_msg.set_map_entry("tags", protobuf.DynamicValue.from_string("vip"), protobuf.DynamicValue.from_int32(1))
+    orig_msg.set_string("card_id", "card_9")
+
+    let wire = orig_msg.encode()
+    let dec = protobuf.DynamicMessage.decode_slice(order2, wire, a2, reg2) ! { assert(false) return }
+    assert(dec.get_int64("id") == 777)
+    assert(dec.has("note") && dec.get_string("note") == "")
+    assert(dec.get_map("tags").length == 1)
+    assert((dec.which_oneof("payment") ?? "") == "card_id" && dec.get_string("card_id") == "card_9")
+}

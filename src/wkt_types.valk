@@ -1,0 +1,1130 @@
+use valk.json
+
+// --- google.protobuf.NullValue / Struct / Value / ListValue ---
+
+/// Well-Known Type `google.protobuf.NullValue`: singleton enum representing a JSON `null`.
++ enum NullValue: i32 {
+    NULL_VALUE (0)
+}
+
+/// Converts a protobuf wire enum value into `NullValue`.
++ fn NullValue_from_proto(v: i32) NullValue {
+    let _ = v
+    return NullValue.NULL_VALUE
+}
+
+/// Converts `NullValue` to its canonical proto3 JSON name.
++ fn NullValue_to_json_name(v: NullValue) String {
+    let _ = v
+    return "NULL_VALUE"
+}
+
+/// Converts `NullValue` to its canonical proto3 `json.Value` (`null` or `0` when `enums_as_ints` is true).
++ fn NullValue_to_json_value(v: NullValue, options: ?JsonOptions (null)) json.Value {
+    let opts = options ?? JsonOptions {}
+    if opts.enums_as_ints : return v.to(int)
+    return null
+}
+
+/// Parses a proto3 JSON `NullValue` (`null`, `"NULL_VALUE"`, or `0`).
++ fn NullValue_from_json(val: json.Value) NullValue !Error {
+    match val {
+        null => return NullValue.NULL_VALUE
+        String as s => {
+            if s == "NULL_VALUE" : return NullValue.NULL_VALUE
+            throw .invalid_value("Unknown NullValue '%{s}'", 0)
+        }
+        int as n => {
+            if n == 0 : return NullValue.NULL_VALUE
+            throw .invalid_value("Invalid NullValue %{n}", 0)
+        }
+        default => throw .invalid_value("Expected null or NULL_VALUE", 0)
+    }
+}
+
+/// Active variant kind of a `google.protobuf.Value`.
++ enum ValueKind {
+    none
+    null_val
+    number_val
+    string_val
+    bool_val
+    struct_val
+    list_val
+}
+
+/// Well-Known Type `google.protobuf.Value`: dynamically typed JSON-like value.
++ class Value is ProtoMessage {
+    /// Active variant kind.
+    + kind: ValueKind (ValueKind.none)
+    /// Numeric value when `kind == ValueKind.number_val`.
+    + number_value: f64 (0.0)
+    /// String value when `kind == ValueKind.string_val`.
+    + string_value: String ("")
+    /// Boolean value when `kind == ValueKind.bool_val`.
+    + bool_value: bool (false)
+    /// Object value when `kind == ValueKind.struct_val`.
+    + struct_value: ?Struct (null)
+    /// List value when `kind == ValueKind.list_val`.
+    + list_value: ?ListValue (null)
+
+    /// Creates a JSON `null` `Value`.
+    + static fn null_value() Value {
+        return Value { kind: ValueKind.null_val }
+    }
+
+    /// Creates a numeric `Value`.
+    + static fn from_number(v: f64) Value {
+        return Value { kind: ValueKind.number_val, number_value: v }
+    }
+
+    /// Creates a string `Value`.
+    + static fn from_string(v: String) Value {
+        return Value { kind: ValueKind.string_val, string_value: v }
+    }
+
+    /// Creates a boolean `Value`.
+    + static fn from_bool(v: bool) Value {
+        return Value { kind: ValueKind.bool_val, bool_value: v }
+    }
+
+    /// Creates a `Struct` object `Value`.
+    + static fn from_struct(v: Struct) Value {
+        return Value { kind: ValueKind.struct_val, struct_value: v }
+    }
+
+    /// Creates a `ListValue` array `Value`.
+    + static fn from_list(v: ListValue) Value {
+        return Value { kind: ValueKind.list_val, list_value: v }
+    }
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        match this.kind {
+            ValueKind.none => return 0
+            ValueKind.null_val => return tag_size(1) + 1
+            ValueKind.number_val => return tag_size(2) + 8
+            ValueKind.string_val => return bytes_field_size(3, this.string_value.bytes)
+            ValueKind.bool_val => return tag_size(4) + 1
+            ValueKind.struct_val => {
+                let st = this.struct_value
+                if isset(st) : return tag_size(5) + len_delimited_size(st.proto_size())
+                return 0
+            }
+            ValueKind.list_val => {
+                let lv = this.list_value
+                if isset(lv) : return tag_size(6) + len_delimited_size(lv.proto_size())
+                return 0
+            }
+        }
+    }
+
+    /// Encodes this `Value` into `w`.
+    + fn encode_proto(w: Writer) {
+        match this.kind {
+            ValueKind.none => {}
+            ValueKind.null_val => w.write_enum(1, 0)
+            ValueKind.number_val => w.write_double(2, this.number_value)
+            ValueKind.string_val => w.write_string(3, this.string_value)
+            ValueKind.bool_val => w.write_bool(4, this.bool_value)
+            ValueKind.struct_val => {
+                let st = this.struct_value
+                if isset(st) {
+                    let m = w.begin_len_delimited(5)
+                    st.encode_proto(w)
+                    w.end_len_delimited(m)
+                }
+            }
+            ValueKind.list_val => {
+                let lv = this.list_value
+                if isset(lv) {
+                    let m = w.begin_len_delimited(6)
+                    lv.encode_proto(w)
+                    w.end_len_delimited(m)
+                }
+            }
+        }
+    }
+
+    /// Encodes this `Value` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
+    /// Encodes this `Value` into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    let _ = r.read_enum() !>
+                    this.clear()
+                    this.kind = ValueKind.null_val
+                }
+                2 => {
+                    r.expect_wire_type(wt, WireType.fixed64) !>
+                    let v = r.read_double() !>
+                    this.clear()
+                    this.kind = ValueKind.number_val
+                    this.number_value = v
+                }
+                3 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    let v = r.read_string() !>
+                    this.clear()
+                    this.kind = ValueKind.string_val
+                    this.string_value = v
+                }
+                4 => {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    let v = r.read_bool() !>
+                    this.clear()
+                    this.kind = ValueKind.bool_val
+                    this.bool_value = v
+                }
+                5 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    let sr = r.read_submessage() !>
+                    let existing = this.kind == ValueKind.struct_val ? this.struct_value : null
+                    if isset(existing) {
+                        existing.merge_proto_reader(sr) !>
+                    } else {
+                        let st = Struct.decode_proto_reader(sr) !>
+                        this.clear()
+                        this.kind = ValueKind.struct_val
+                        this.struct_value = st
+                    }
+                }
+                6 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    let sr = r.read_submessage() !>
+                    let existing = this.kind == ValueKind.list_val ? this.list_value : null
+                    if isset(existing) {
+                        existing.merge_proto_reader(sr) !>
+                    } else {
+                        let lv = ListValue.decode_proto_reader(sr) !>
+                        this.clear()
+                        this.kind = ValueKind.list_val
+                        this.list_value = lv
+                    }
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Merges `other` into this `Value`.
+    + fn merge_from(other: Value) {
+        if other.kind == ValueKind.none : return
+        if other.kind == ValueKind.struct_val && this.kind == ValueKind.struct_val {
+            let dst = this.struct_value
+            let src = other.struct_value
+            if isset(dst) && isset(src) {
+                dst.merge_from(src)
+                return
+            }
+        }
+        if other.kind == ValueKind.list_val && this.kind == ValueKind.list_val {
+            let dst = this.list_value
+            let src = other.list_value
+            if isset(dst) && isset(src) {
+                dst.merge_from(src)
+                return
+            }
+        }
+        let cp = other.clone()
+        this.kind = cp.kind
+        this.number_value = cp.number_value
+        this.string_value = cp.string_value
+        this.bool_value = cp.bool_value
+        this.struct_value = cp.struct_value
+        this.list_value = cp.list_value
+    }
+
+    /// Resets this `Value` to empty (`ValueKind.none`).
+    + fn clear() {
+        this.kind = ValueKind.none
+        this.number_value = 0.0
+        this.string_value = ""
+        this.bool_value = false
+        this.struct_value = null
+        this.list_value = null
+    }
+
+    /// Returns a deep copy of this `Value`.
+    + fn clone() Value {
+        let st = this.struct_value
+        let lv = this.list_value
+        return Value {
+            kind: this.kind
+            number_value: this.number_value
+            string_value: this.string_value
+            bool_value: this.bool_value
+            struct_value: isset(st) ? st.clone() : null
+            list_value: isset(lv) ? lv.clone() : null
+        }
+    }
+
+    /// Returns true if `other` is structurally equal to this `Value`.
+    + fn equals(other: Value) bool {
+        if this.kind != other.kind : return false
+        match this.kind {
+            ValueKind.none, ValueKind.null_val => return true
+            ValueKind.number_val => return f64_to_bits(this.number_value) == f64_to_bits(other.number_value)
+            ValueKind.string_val => return this.string_value == other.string_value
+            ValueKind.bool_val => return this.bool_value == other.bool_value
+            ValueKind.struct_val => {
+                let a = this.struct_value
+                let b = other.struct_value
+                if !isset(a) && !isset(b) : return true
+                if !isset(a) || !isset(b) : return false
+                return a.equals(b)
+            }
+            ValueKind.list_val => {
+                let a = this.list_value
+                let b = other.list_value
+                if !isset(a) && !isset(b) : return true
+                if !isset(a) || !isset(b) : return false
+                return a.equals(b)
+            }
+        }
+    }
+
+    /// Decodes a `Value` from `r`.
+    + static fn decode_proto_reader(r: Reader) Value !Error {
+        let msg = Value {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes a `Value` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Value !Error {
+        return Value.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes a `Value` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Value !Error {
+        return Value.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Converts this `Value` to its canonical proto3 `json.Value`.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        match this.kind {
+            ValueKind.none, ValueKind.null_val => return null
+            ValueKind.number_val => return json_value_from_f64(this.number_value)
+            ValueKind.string_val => return this.string_value
+            ValueKind.bool_val => return this.bool_value
+            ValueKind.struct_val => {
+                let st = this.struct_value
+                if isset(st) : return st.to_json_value(options)
+                return Map[json.Value]{}
+            }
+            ValueKind.list_val => {
+                let lv = this.list_value
+                if isset(lv) : return lv.to_json_value(options)
+                return Array[json.Value]{}
+            }
+        }
+    }
+
+    /// Serializes this `Value` as canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Decodes a canonical proto3 `json.Value` into a `Value`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Value !Error {
+        match val {
+            null => return Value.null_value()
+            bool as b => return Value.from_bool(b)
+            int as n => return Value.from_number(n.to(f64))
+            float as f => return Value.from_number(f.to(f64))
+            String as s => return Value.from_string(s)
+            Array[json.Value] as _ => return Value.from_list(ListValue.from_json_value(val, options) !>)
+            Map[json.Value] as _ => return Value.from_struct(Struct.from_json_value(val, options) !>)
+        }
+    }
+
+    /// Decodes canonical proto3 JSON text into a `Value`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Value !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Value.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.Struct`: structured key-value JSON-like object.
++ class Struct is ProtoMessage {
+    /// Unordered map of dynamically typed values.
+    + fields: Map[Value] (.{})
+
+    /// Sets key `name` to `val`.
+    + fn set(name: String, val: Value) {
+        this.fields.set(name, val)
+    }
+
+    /// Returns the `Value` for `name`, or `null`.
+    + fn get(name: String) ?Value {
+        return this.fields.get(name) ! return null
+    }
+
+    /// Returns true if `name` exists in `fields`.
+    + fn has(name: String) bool {
+        return this.fields.has(name)
+    }
+
+    /// Removes `name` from `fields`.
+    + fn remove(name: String) {
+        this.fields.remove(name)
+    }
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        each this.fields as v, k {
+            let esz: uint = 0
+            if k.bytes > 0 : esz += 1 + len_delimited_size(k.bytes)
+            esz += 1 + len_delimited_size(v.proto_size())
+            size += tag_size(1) + len_delimited_size(esz)
+        }
+        return size
+    }
+
+    /// Encodes this `Struct` into `w`.
+    + fn encode_proto(w: Writer) {
+        each this.fields as v, k {
+            let emark = w.begin_len_delimited(1)
+            if k.bytes > 0 : w.write_string(1, k)
+            let vmark = w.begin_len_delimited(2)
+            v.encode_proto(w)
+            w.end_len_delimited(vmark)
+            w.end_len_delimited(emark)
+        }
+    }
+
+    /// Encodes this `Struct` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
+    /// Encodes this `Struct` into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    r.count_element() !>
+                    let er = r.read_submessage() !>
+                    let mk = ""
+                    let mv = Value {}
+                    while true {
+                        let etag = (er.next_tag() !>) ?? break
+                        let ef, ewt = etag
+                        if ef == 1 {
+                            er.expect_wire_type(ewt, WireType.len) !>
+                            mk = er.read_string() !>
+                        } else if ef == 2 {
+                            er.expect_wire_type(ewt, WireType.len) !>
+                            let vr = er.read_submessage() !>
+                            mv.merge_proto_reader(vr) !>
+                        } else {
+                            er.skip_field(ewt) !>
+                        }
+                    }
+                    this.fields.set(mk, mv)
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Merges entries from `other` into this `Struct`.
+    + fn merge_from(other: Struct) {
+        each other.fields as v, k : this.fields.set(k, v.clone())
+    }
+
+    /// Removes all entries from `fields`.
+    + fn clear() {
+        this.fields.clear()
+    }
+
+    /// Returns a deep copy of this `Struct`.
+    + fn clone() Struct {
+        let out = Struct {}
+        each this.fields as v, k : out.fields.set(k, v.clone())
+        return out
+    }
+
+    /// Returns true if `other` has identical keys and equal `Value`s.
+    + fn equals(other: Struct) bool {
+        if this.fields.length != other.fields.length : return false
+        each this.fields as v, k {
+            let ov = other.fields.get(k) ! return false
+            if !v.equals(ov) : return false
+        }
+        return true
+    }
+
+    /// Decodes a `Struct` from `r`.
+    + static fn decode_proto_reader(r: Reader) Struct !Error {
+        let msg = Struct {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes a `Struct` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Struct !Error {
+        return Struct.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes a `Struct` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Struct !Error {
+        return Struct.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Converts this `Struct` into a canonical proto3 JSON object.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let obj = Map[json.Value]{}
+        each this.fields as v, k : obj.set(k, v.to_json_value(options))
+        return obj
+    }
+
+    /// Serializes this `Struct` as canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Decodes a JSON object into a `Struct`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Struct !Error {
+        let obj = val.object_value() ! throw .invalid_value("Expected JSON object for Struct", 0)
+        let st = Struct {}
+        each obj as jv, k {
+            st.fields.set(k, Value.from_json_value(jv, options) !>)
+        }
+        return st
+    }
+
+    /// Decodes canonical proto3 JSON text into a `Struct`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Struct !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Struct.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.ListValue`: ordered list of dynamically typed `Value`s.
++ class ListValue is ProtoMessage {
+    /// Repeated list of dynamically typed values.
+    + values: Array[Value] (.{})
+
+    /// Appends `v` to `values`.
+    + fn append(v: Value) {
+        this.values.append(v)
+    }
+
+    /// Returns the number of elements in `values`.
+    + get length: uint {
+        return this.values.length
+    }
+
+    /// Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint {
+        let size: uint = 0
+        each this.values as v : size += tag_size(1) + len_delimited_size(v.proto_size())
+        return size
+    }
+
+    /// Encodes this `ListValue` into `w`.
+    + fn encode_proto(w: Writer) {
+        each this.values as v {
+            let m = w.begin_len_delimited(1)
+            v.encode_proto(w)
+            w.end_len_delimited(m)
+        }
+    }
+
+    /// Encodes this `ListValue` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
+    /// Encodes this `ListValue` into protobuf wire bytes.
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+
+    /// Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            match num {
+                1 => {
+                    r.expect_wire_type(wt, WireType.len) !>
+                    r.count_element() !>
+                    let sr = r.read_submessage() !>
+                    this.values.append(Value.decode_proto_reader(sr) !>)
+                }
+                default => r.skip_field(wt) !>
+            }
+        }
+    }
+
+    /// Appends cloned elements from `other` into this `ListValue`.
+    + fn merge_from(other: ListValue) {
+        each other.values as v : this.values.append(v.clone())
+    }
+
+    /// Clears all elements from `values`.
+    + fn clear() {
+        this.values.clear()
+    }
+
+    /// Returns a deep copy of this `ListValue`.
+    + fn clone() ListValue {
+        let out = ListValue {}
+        each this.values as v : out.values.append(v.clone())
+        return out
+    }
+
+    /// Returns true if `other` has equal elements in the same order.
+    + fn equals(other: ListValue) bool {
+        if this.values.length != other.values.length : return false
+        let i: uint = 0
+        while i < this.values.length {
+            let a = this.values.get(i) ! return false
+            let b = other.values.get(i) ! return false
+            if !a.equals(b) : return false
+            i += 1
+        }
+        return true
+    }
+
+    /// Decodes a `ListValue` from `r`.
+    + static fn decode_proto_reader(r: Reader) ListValue !Error {
+        let msg = ListValue {}
+        msg.merge_proto_reader(r) !>
+        return msg
+    }
+
+    /// Decodes a `ListValue` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) ListValue !Error {
+        return ListValue.decode_proto_reader(Reader.new(data)) !>
+    }
+
+    /// Decodes a `ListValue` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) ListValue !Error {
+        return ListValue.decode_proto_reader(Reader.from_bytes(data)) !>
+    }
+
+    /// Converts this `ListValue` into a canonical proto3 JSON array.
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value {
+        let arr = Array[json.Value]{}
+        each this.values as v : arr.append(v.to_json_value(options))
+        return arr
+    }
+
+    /// Serializes this `ListValue` as canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String {
+        let opts = options ?? JsonOptions {}
+        return json.encode(this.to_json_value(opts), opts.pretty)
+    }
+
+    /// Decodes a JSON array into a `ListValue`.
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) ListValue !Error {
+        let arr = val.array_value() ! throw .invalid_value("Expected JSON array for ListValue", 0)
+        let lv = ListValue {}
+        each arr as item : lv.values.append(Value.from_json_value(item, options) !>)
+        return lv
+    }
+
+    /// Decodes canonical proto3 JSON text into a `ListValue`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) ListValue !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return ListValue.from_json_value(val, options) !>
+    }
+}
+
+// --- google.protobuf Wrapper Types (wrappers.proto) ---
+
+/// Well-Known Type `google.protobuf.DoubleValue`: wrapper message for `double`.
++ class DoubleValue is ProtoMessage {
+    + value: f64 (0.0)
+
+    + fn proto_size() uint {
+        return f64_to_bits(this.value) != 0 ? tag_size(1) + 8 : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if f64_to_bits(this.value) != 0 : w.write_double(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.fixed64) !>
+                this.value = r.read_double() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: DoubleValue) { if f64_to_bits(other.value) != 0 : this.value = other.value }
+    + fn clear() { this.value = 0.0 }
+    + fn clone() DoubleValue { return DoubleValue { value: this.value } }
+    + fn equals(other: DoubleValue) bool { return f64_to_bits(this.value) == f64_to_bits(other.value) }
+    + static fn decode_proto_reader(r: Reader) DoubleValue !Error {
+        let m = DoubleValue {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) DoubleValue !Error { return DoubleValue.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) DoubleValue !Error { return DoubleValue.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return json_value_from_f64(this.value) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) DoubleValue !Error { let _ = options ; return DoubleValue { value: json_parse_f64(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) DoubleValue !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return DoubleValue.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.FloatValue`: wrapper message for `float`.
++ class FloatValue is ProtoMessage {
+    + value: f32 (0.0)
+
+    + fn proto_size() uint {
+        return f32_to_bits(this.value) != 0 ? tag_size(1) + 4 : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if f32_to_bits(this.value) != 0 : w.write_float(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.fixed32) !>
+                this.value = r.read_float() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: FloatValue) { if f32_to_bits(other.value) != 0 : this.value = other.value }
+    + fn clear() { this.value = 0.0 }
+    + fn clone() FloatValue { return FloatValue { value: this.value } }
+    + fn equals(other: FloatValue) bool { return f32_to_bits(this.value) == f32_to_bits(other.value) }
+    + static fn decode_proto_reader(r: Reader) FloatValue !Error {
+        let m = FloatValue {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) FloatValue !Error { return FloatValue.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) FloatValue !Error { return FloatValue.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return json_value_from_f32(this.value) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) FloatValue !Error { let _ = options ; return FloatValue { value: json_parse_f32(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) FloatValue !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return FloatValue.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.Int64Value`: wrapper message for `int64`.
++ class Int64Value is ProtoMessage {
+    + value: i64 (0)
+
+    + fn proto_size() uint {
+        return this.value != 0 ? tag_size(1) + int64_size(this.value) : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value != 0 : w.write_int64(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.varint) !>
+                this.value = r.read_int64() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: Int64Value) { if other.value != 0 : this.value = other.value }
+    + fn clear() { this.value = 0 }
+    + fn clone() Int64Value { return Int64Value { value: this.value } }
+    + fn equals(other: Int64Value) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) Int64Value !Error {
+        let m = Int64Value {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) Int64Value !Error { return Int64Value.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) Int64Value !Error { return Int64Value.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return json_value_from_i64(this.value) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Int64Value !Error { let _ = options ; return Int64Value { value: json_parse_i64(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Int64Value !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Int64Value.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.UInt64Value`: wrapper message for `uint64`.
++ class UInt64Value is ProtoMessage {
+    + value: u64 (0)
+
+    + fn proto_size() uint {
+        return this.value != 0 ? tag_size(1) + uint64_size(this.value) : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value != 0 : w.write_uint64(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.varint) !>
+                this.value = r.read_uint64() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: UInt64Value) { if other.value != 0 : this.value = other.value }
+    + fn clear() { this.value = 0 }
+    + fn clone() UInt64Value { return UInt64Value { value: this.value } }
+    + fn equals(other: UInt64Value) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) UInt64Value !Error {
+        let m = UInt64Value {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) UInt64Value !Error { return UInt64Value.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) UInt64Value !Error { return UInt64Value.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return json_value_from_u64(this.value) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) UInt64Value !Error { let _ = options ; return UInt64Value { value: json_parse_u64(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) UInt64Value !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return UInt64Value.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.Int32Value`: wrapper message for `int32`.
++ class Int32Value is ProtoMessage {
+    + value: i32 (0)
+
+    + fn proto_size() uint {
+        return this.value != 0 ? tag_size(1) + int32_size(this.value) : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value != 0 : w.write_int32(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.varint) !>
+                this.value = r.read_int32() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: Int32Value) { if other.value != 0 : this.value = other.value }
+    + fn clear() { this.value = 0 }
+    + fn clone() Int32Value { return Int32Value { value: this.value } }
+    + fn equals(other: Int32Value) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) Int32Value !Error {
+        let m = Int32Value {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) Int32Value !Error { return Int32Value.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) Int32Value !Error { return Int32Value.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return this.value.to(int) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) Int32Value !Error { let _ = options ; return Int32Value { value: json_parse_i32(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Int32Value !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return Int32Value.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.UInt32Value`: wrapper message for `uint32`.
++ class UInt32Value is ProtoMessage {
+    + value: u32 (0)
+
+    + fn proto_size() uint {
+        return this.value != 0 ? tag_size(1) + uint32_size(this.value) : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value != 0 : w.write_uint32(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.varint) !>
+                this.value = r.read_uint32() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: UInt32Value) { if other.value != 0 : this.value = other.value }
+    + fn clear() { this.value = 0 }
+    + fn clone() UInt32Value { return UInt32Value { value: this.value } }
+    + fn equals(other: UInt32Value) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) UInt32Value !Error {
+        let m = UInt32Value {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) UInt32Value !Error { return UInt32Value.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) UInt32Value !Error { return UInt32Value.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return this.value.to(int) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) UInt32Value !Error { let _ = options ; return UInt32Value { value: json_parse_u32(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) UInt32Value !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return UInt32Value.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.BoolValue`: wrapper message for `bool`.
++ class BoolValue is ProtoMessage {
+    + value: bool (false)
+
+    + fn proto_size() uint {
+        return this.value ? tag_size(1) + 1 : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value : w.write_bool(1, true)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.varint) !>
+                this.value = r.read_bool() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: BoolValue) { if other.value : this.value = true }
+    + fn clear() { this.value = false }
+    + fn clone() BoolValue { return BoolValue { value: this.value } }
+    + fn equals(other: BoolValue) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) BoolValue !Error {
+        let m = BoolValue {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) BoolValue !Error { return BoolValue.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) BoolValue !Error { return BoolValue.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return this.value }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) BoolValue !Error { let _ = options ; return BoolValue { value: json_parse_bool(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) BoolValue !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return BoolValue.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.StringValue`: wrapper message for `string`.
++ class StringValue is ProtoMessage {
+    + value: String ("")
+
+    + fn proto_size() uint {
+        return this.value.bytes > 0 ? bytes_field_size(1, this.value.bytes) : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value.bytes > 0 : w.write_string(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.len) !>
+                this.value = r.read_string() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: StringValue) { if other.value.bytes > 0 : this.value = other.value }
+    + fn clear() { this.value = "" }
+    + fn clone() StringValue { return StringValue { value: this.value } }
+    + fn equals(other: StringValue) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) StringValue !Error {
+        let m = StringValue {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) StringValue !Error { return StringValue.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) StringValue !Error { return StringValue.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return this.value }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) StringValue !Error { let _ = options ; return StringValue { value: json_parse_string(val) !> } }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) StringValue !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return StringValue.from_json_value(val, options) !>
+    }
+}
+
+/// Well-Known Type `google.protobuf.BytesValue`: wrapper message for `bytes`.
++ class BytesValue is ProtoMessage {
+    + value: String ("")
+
+    + fn proto_size() uint {
+        return this.value.bytes > 0 ? bytes_field_size(1, this.value.bytes) : 0
+    }
+    + fn encode_proto(w: Writer) {
+        if this.value.bytes > 0 : w.write_bytes(1, this.value)
+    }
+    + fn encode_to(buf: ByteBuffer) { this.encode_proto(Writer.to_buffer(buf)) }
+    + fn to_proto_bytes() String {
+        let sz = this.proto_size()
+        if sz == 0 : return ""
+        let w = Writer.new(sz)
+        this.encode_proto(w)
+        return w.into_bytes()
+    }
+    + fn merge_proto_reader(r: Reader) !Error {
+        while true {
+            let tag = (r.next_tag() !>) ?? break
+            let num, wt = tag
+            if num == 1 {
+                r.expect_wire_type(wt, WireType.len) !>
+                this.value = r.read_bytes() !>
+            } else {
+                r.skip_field(wt) !>
+            }
+        }
+    }
+    + fn merge_from(other: BytesValue) { if other.value.bytes > 0 : this.value = other.value }
+    + fn clear() { this.value = "" }
+    + fn clone() BytesValue { return BytesValue { value: this.value } }
+    + fn equals(other: BytesValue) bool { return this.value == other.value }
+    + static fn decode_proto_reader(r: Reader) BytesValue !Error {
+        let m = BytesValue {}
+        m.merge_proto_reader(r) !>
+        return m
+    }
+    + static fn decode_proto_slice(data: &[u8]) BytesValue !Error { return BytesValue.decode_proto_reader(Reader.new(data)) !> }
+    + static fn decode_proto(data: local &[u8]) BytesValue !Error { return BytesValue.decode_proto_reader(Reader.from_bytes(data)) !> }
+    + fn to_json_value(options: ?JsonOptions (null)) json.Value { let _ = options ; return json_encode_bytes(this.value) }
+    + fn to_json(options: ?JsonOptions (null)) String { let o = options ?? JsonOptions {} ; return json.encode(this.to_json_value(o), o.pretty) }
+    + static fn from_json_value(val: json.Value, options: ?JsonOptions (null)) BytesValue !Error {
+        let _ = options
+        return BytesValue { value: json_decode_bytes(json_parse_string(val) !>) !> }
+    }
+    + static fn from_json(text: String, options: ?JsonOptions (null)) BytesValue !Error {
+        let val = json.decode(text) ! throw .syntax_error("Invalid JSON input", 0, 0, 0)
+        return BytesValue.from_json_value(val, options) !>
+    }
+}

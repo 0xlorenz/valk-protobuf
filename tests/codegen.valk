@@ -552,5 +552,171 @@ test "valk-protoc CLI end-to-end with -I multi-file imports, --bundle, --validat
         return
     }
 
+    // Also test --descriptor-set-out CLI flag
+    let dcode, dout = core.exec("%{cli_bin} -I %{tmp_dir}/protos --validate --descriptor-set-out %{tmp_dir}/out.pb %{tmp_dir}/protos/api.proto")
+    if dcode != 0 {
+        println("CLI --descriptor-set-out failed:\n%{dout}")
+        assert(false)
+        return
+    }
+    let fds_raw = fs.read("%{tmp_dir}/out.pb") ! { assert(false) return }
+    let loaded_reg = protobuf.SchemaRegistry.from_descriptor_set_bytes(fds_raw) ! { assert(false) return }
+    assert(isset(loaded_reg.find_message("api.Response")))
+    assert(isset(loaded_reg.find_enum("common.Status")))
+
+    fs.delete_all(tmp_dir) _
+}
+
+test "End-to-end codegen: all WKTs, proto2, json_name, encode_to, merge_from, clone, equals, clear" {
+    let reg = protobuf.SchemaRegistry.new(true)
+    let p2_proto = "
+syntax = \"proto2\";
+package p2;
+
+message Legacy {
+    required int32 code = 1;
+    repeated int32 unpacked_default = 2;
+    repeated int32 packed_override = 3 [packed = true];
+}
+"
+    let wkt_proto = "
+syntax = \"proto3\";
+package wktdemo;
+
+import \"google/protobuf/struct.proto\";
+import \"google/protobuf/wrappers.proto\";
+import \"google/protobuf/any.proto\";
+import \"google/protobuf/field_mask.proto\";
+import \"google/protobuf/empty.proto\";
+
+message Inner {
+    string a = 1;
+    int32 b = 2;
+}
+
+message Kitchen {
+    string label = 1 [json_name = \"customLabel\"];
+    google.protobuf.StringValue opt_name = 2;
+    google.protobuf.Int64Value opt_count = 3;
+    google.protobuf.Struct data = 4;
+    google.protobuf.Value dyn_val = 5;
+    google.protobuf.ListValue dyn_list = 6;
+    google.protobuf.Any extra = 7;
+    google.protobuf.FieldMask mask = 8;
+    google.protobuf.Empty ping = 9;
+    oneof choice {
+        Inner sub = 10;
+        string raw = 11;
+    }
+}
+"
+    let p2_file = reg.add_source("legacy.proto", p2_proto) ! { assert(false) return }
+    let wkt_file = reg.add_source("kitchen.proto", wkt_proto) ! { assert(false) return }
+    reg.validate_all() ! { assert(false) return }
+
+    let generated = protobuf.generate_valk_bundle(
+        Array[protobuf.FileDescriptor]{ p2_file, wkt_file },
+        reg,
+        protobuf.CodegenOptions { registry: reg, emit_json: true, preserve_unknown_fields: true }
+    )
+
+    let tmp_dir = "tests/tmp/e2e_wkt_p2"
+    fs.create_dir_all(tmp_dir) ! { assert(false) return }
+    let valk_json = "{\n    \"src\": \".\",\n    \"dependencies\": {\n        \"protobuf\": {\n            \"src\": \"../../..\"\n        }\n    }\n}\n"
+    fs.write("%{tmp_dir}/valk.json", valk_json) ! { assert(false) return }
+    fs.write("%{tmp_dir}/generated.valk", generated) ! { assert(false) return }
+
+    let driver = "use protobuf
+
+fn main() {
+    // 1. Proto2 required zero value is ALWAYS encoded; repeated is unpacked by default
+    let leg = Legacy {
+        code: 0
+        unpacked_default: Array[i32]{ 1, 2 }
+        packed_override: Array[i32]{ 3, 4 }
+    }
+    let lbuf = ByteBuffer.new(32)
+    leg.encode_to(lbuf)
+    assert(lbuf.length == leg.proto_size() && lbuf.length > 0)
+    let ldec = Legacy.decode_proto_slice(lbuf) ! panic(E.message)
+    assert(ldec.equals(leg))
+
+    // Verify field 2 was unpacked (2 varints) and field 3 packed (1 len)
+    let r = protobuf.Reader.new(lbuf)
+    let f1_seen = false
+    let f2_varints: uint = 0
+    let f3_len: uint = 0
+    while true {
+        let tag = (r.next_tag() ! panic(E.message)) ?? break
+        let num, wt = tag
+        if num == 1 { f1_seen = true ; r.skip_field(wt) ! panic(E.message) }
+        else if num == 2 { assert(wt == protobuf.WireType.varint) ; f2_varints += 1 ; r.skip_field(wt) ! panic(E.message) }
+        else if num == 3 { assert(wt == protobuf.WireType.len) ; f3_len += 1 ; r.skip_field(wt) ! panic(E.message) }
+        else { r.skip_field(wt) ! panic(E.message) }
+    }
+    assert(f1_seen && f2_varints == 2 && f3_len == 1)
+
+    // 2. Kitchen with all WKTs, custom json_name, Value null JSON, clone/equals/merge_from/clear
+    let st = protobuf.Struct {}
+    st.set(\"k\", protobuf.Value.from_string(\"v\"))
+    let lv = protobuf.ListValue {}
+    lv.append(protobuf.Value.from_number(7.0))
+
+    let k1 = Kitchen {
+        label: \"dish\"
+        opt_name: protobuf.StringValue { value: \"wrap\" }
+        opt_count: protobuf.Int64Value { value: 999 }
+        data: st
+        dyn_val: protobuf.Value.null_value()
+        dyn_list: lv
+        extra: protobuf.Any.pack_default(\"wktdemo.Inner\", Inner { a: \"in\", b: 1 })
+        mask: protobuf.FieldMask.from_paths(Array[String]{ \"label\" })
+        ping: protobuf.Empty {}
+        sub: Inner { a: \"first\", b: 0 }
+    }
+
+    let kbuf = ByteBuffer.new(128)
+    k1.encode_to(kbuf)
+    assert(kbuf.length == k1.proto_size())
+    let kdec = Kitchen.decode_proto_slice(kbuf) ! panic(E.message)
+    assert(kdec.equals(k1))
+
+    // JSON round-trip including customLabel and dynVal: null
+    let j = k1.to_json()
+    assert(j.contains(\"\\\"customLabel\\\":\\\"dish\\\"\"))
+    assert(j.contains(\"\\\"dynVal\\\":null\"))
+    let jdec = Kitchen.from_json(j) ! panic(E.message)
+    assert(jdec.label == \"dish\")
+    let jdv = jdec.dyn_val ?? panic(\"dyn_val\")
+    assert(jdv.kind == protobuf.ValueKind.null_val)
+
+    // merge_from merges same oneof submessage branch!
+    let k2 = Kitchen { sub: Inner { a: \"\", b: 42 } }
+    let kcp = k1.clone()
+    assert(kcp.equals(k1))
+    kcp.merge_from(k2)
+    let msub = kcp.sub ?? panic(\"sub\")
+    assert(msub.a == \"first\" && msub.b == 42)
+    assert(!kcp.equals(k1))
+
+    kcp.clear()
+    assert(kcp.proto_size() == 0 && kcp.label == \"\" && !isset(kcp.sub))
+}
+"
+    fs.write("%{tmp_dir}/main.valk", driver) ! { assert(false) return }
+
+    let lcode, lout = core.exec("valk build %{tmp_dir} --lint --deny-warnings")
+    if lcode != 0 {
+        println("WKT/Proto2 generated code failed lint:\n%{lout}")
+        assert(false)
+        return
+    }
+    let ecode, eout = core.exec("valk build %{tmp_dir} --run")
+    if ecode != 0 {
+        println("WKT/Proto2 generated code failed run:\n%{eout}")
+        assert(false)
+        return
+    }
+
     fs.delete_all(tmp_dir) _
 }

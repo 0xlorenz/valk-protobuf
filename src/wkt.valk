@@ -59,6 +59,12 @@ use valk.json
         if this.nanos != 0 : w.write_int32(2, this.nanos)
     }
 
+    /// Encodes this timestamp directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
     /// Encodes this timestamp into protobuf wire bytes.
     + fn to_proto_bytes() String {
         let sz = this.proto_size()
@@ -66,6 +72,103 @@ use valk.json
         let w = Writer.new(sz)
         this.encode_proto(w)
         return w.into_bytes()
+    }
+
+    /// Merges non-default fields from `other` into this timestamp.
+    + fn merge_from(other: Timestamp) {
+        if other.seconds != 0 : this.seconds = other.seconds
+        if other.nanos != 0 : this.nanos = other.nanos
+    }
+
+    /// Resets this timestamp to the Unix epoch (`0`, `0`).
+    + fn clear() {
+        this.seconds = 0
+        this.nanos = 0
+    }
+
+    /// Returns a copy of this timestamp.
+    + fn clone() Timestamp {
+        return Timestamp { seconds: this.seconds, nanos: this.nanos }
+    }
+
+    /// Returns true if `other` represents the exact same instant.
+    + fn equals(other: Timestamp) bool {
+        return this.seconds == other.seconds && this.nanos == other.nanos
+    }
+
+    /// Compares this timestamp with `other`, returning `-1`, `0`, or `1`.
+    + fn compare(other: Timestamp) i32 {
+        if this.seconds < other.seconds : return -1
+        if this.seconds > other.seconds : return 1
+        if this.nanos < other.nanos : return -1
+        if this.nanos > other.nanos : return 1
+        return 0
+    }
+
+    /// Returns true if `seconds` is within `0001-01-01T00:00:00Z ..= 9999-12-31T23:59:59Z` and
+    /// `nanos` is within `0 ..= 999_999_999`.
+    + fn is_valid() bool {
+        return this.seconds >= -62135596800 && this.seconds <= 253402300799 && this.nanos >= 0 && this.nanos <= 999999999
+    }
+
+    /// Creates a `Timestamp` from Unix epoch milliseconds.
+    + static fn from_millis(millis: i64) Timestamp {
+        let sec = millis / 1000
+        let rem = millis % 1000
+        if rem < 0 {
+            rem += 1000
+            sec -= 1
+        }
+        return Timestamp { seconds: sec, nanos: (rem * 1000000).to(i32) }
+    }
+
+    /// Converts this `Timestamp` to Unix epoch milliseconds (truncating sub-millisecond nanos).
+    + fn to_millis() i64 {
+        return this.seconds * 1000 + (this.nanos / 1000000).to(i64)
+    }
+
+    /// Creates a `Timestamp` from Unix epoch nanoseconds.
+    + static fn from_nanos(nanos: i64) Timestamp {
+        let sec = nanos / 1000000000
+        let rem = nanos % 1000000000
+        if rem < 0 {
+            rem += 1000000000
+            sec -= 1
+        }
+        return Timestamp { seconds: sec, nanos: rem.to(i32) }
+    }
+
+    /// Converts this `Timestamp` to Unix epoch nanoseconds.
+    + fn to_nanos() i64 {
+        return this.seconds * 1000000000 + this.nanos.to(i64)
+    }
+
+    /// Returns a new `Timestamp` offset by `d`.
+    + fn add_duration(d: Duration) Timestamp {
+        let sec = this.seconds + d.seconds
+        let ns: i64 = this.nanos.to(i64) + d.nanos.to(i64)
+        if ns >= 1000000000 {
+            sec += 1
+            ns -= 1000000000
+        } else if ns < 0 {
+            sec -= 1
+            ns += 1000000000
+        }
+        return Timestamp { seconds: sec, nanos: ns.to(i32) }
+    }
+
+    /// Returns the signed `Duration` `this - other`.
+    + fn diff(other: Timestamp) Duration {
+        let sec = this.seconds - other.seconds
+        let ns: i64 = this.nanos.to(i64) - other.nanos.to(i64)
+        if sec > 0 && ns < 0 {
+            sec -= 1
+            ns += 1000000000
+        } else if sec < 0 && ns > 0 {
+            sec += 1
+            ns -= 1000000000
+        }
+        return Duration { seconds: sec, nanos: ns.to(i32) }
     }
 
     /// Merges protobuf wire fields from `r`.
@@ -162,6 +265,12 @@ use valk.json
         if this.nanos != 0 : w.write_int32(2, this.nanos)
     }
 
+    /// Encodes this duration directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
     /// Encodes this duration into protobuf wire bytes.
     + fn to_proto_bytes() String {
         let sz = this.proto_size()
@@ -169,6 +278,64 @@ use valk.json
         let w = Writer.new(sz)
         this.encode_proto(w)
         return w.into_bytes()
+    }
+
+    /// Merges non-default fields from `other` into this duration.
+    + fn merge_from(other: Duration) {
+        if other.seconds != 0 : this.seconds = other.seconds
+        if other.nanos != 0 : this.nanos = other.nanos
+    }
+
+    /// Resets this duration to zero.
+    + fn clear() {
+        this.seconds = 0
+        this.nanos = 0
+    }
+
+    /// Returns a copy of this duration.
+    + fn clone() Duration {
+        return Duration { seconds: this.seconds, nanos: this.nanos }
+    }
+
+    /// Returns true if `other` has equal `seconds` and `nanos`.
+    + fn equals(other: Duration) bool {
+        return this.seconds == other.seconds && this.nanos == other.nanos
+    }
+
+    /// Compares this duration with `other`, returning `-1`, `0`, or `1`.
+    + fn compare(other: Duration) i32 {
+        if this.seconds < other.seconds : return -1
+        if this.seconds > other.seconds : return 1
+        if this.nanos < other.nanos : return -1
+        if this.nanos > other.nanos : return 1
+        return 0
+    }
+
+    /// Returns true if this duration is within canonical proto3 bounds and `seconds`/`nanos` signs match.
+    + fn is_valid() bool {
+        if this.seconds < -315576000000 || this.seconds > 315576000000 : return false
+        if this.nanos < -999999999 || this.nanos > 999999999 : return false
+        if this.seconds > 0 && this.nanos < 0 : return false
+        if this.seconds < 0 && this.nanos > 0 : return false
+        return true
+    }
+
+    /// Creates a `Duration` from whole seconds.
+    + static fn from_seconds(seconds: i64) Duration {
+        return Duration { seconds: seconds, nanos: 0 }
+    }
+
+    /// Creates a `Duration` from signed milliseconds.
+    + static fn from_millis(millis: i64) Duration {
+        return Duration {
+            seconds: millis / 1000
+            nanos: ((millis % 1000) * 1000000).to(i32)
+        }
+    }
+
+    /// Converts this `Duration` to signed milliseconds.
+    + fn to_millis() i64 {
+        return this.seconds * 1000 + (this.nanos / 1000000).to(i64)
     }
 
     /// Merges protobuf wire fields from `r`.
@@ -256,9 +423,33 @@ use valk.json
         if w.length == 0 : return
     }
 
+    /// Encodes nothing into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let _ = buf
+    }
+
     /// Returns `""`.
     + fn to_proto_bytes() String {
         return ""
+    }
+
+    /// No-op merge for `Empty`.
+    + fn merge_from(other: Empty) {
+        let _ = other
+    }
+
+    /// No-op clear for `Empty`.
+    + fn clear() {}
+
+    /// Returns a new `Empty`.
+    + fn clone() Empty {
+        return Empty {}
+    }
+
+    /// Always returns `true`.
+    + fn equals(other: Empty) bool {
+        let _ = other
+        return true
     }
 
     /// Skips any unknown wire fields from `r`.
@@ -328,6 +519,28 @@ use valk.json
         }
     }
 
+    /// Packs `msg` into an `Any` message using the default `type.googleapis.com/<full_type_name>` URL.
+    + static fn pack_default(full_type_name: String, msg: ProtoMessage) Any {
+        let clean = strip_leading_dot(full_type_name)
+        return Any {
+            type_url: "type.googleapis.com/%{clean}"
+            value: msg.to_proto_bytes()
+        }
+    }
+
+    /// Returns true if this `Any`'s `type_name()` matches `full_type_name` (ignoring any leading `.`).
+    + fn is_type(full_type_name: String) bool {
+        return this.type_name() == strip_leading_dot(full_type_name)
+    }
+
+    /// Unpacks this `Any`'s payload into a `DynamicMessage` by resolving `type_name()` in `registry`.
+    + fn unpack_dynamic(registry: SchemaRegistry) DynamicMessage !Error {
+        let tname = this.type_name()
+        let desc = registry.find_message(tname) ?? throw .unknown_type("Unknown Any message type '%{tname}'", 0)
+        let owner = registry.file_for_type(tname)
+        return DynamicMessage.decode_slice(desc, this.value, owner, registry) !>
+    }
+
     /// Returns the protobuf message type name after the last `'/'` in `type_url`.
     + fn type_name() String {
         let i = this.type_url.bytes
@@ -354,6 +567,12 @@ use valk.json
         if this.value.bytes > 0 : w.write_bytes(2, this.value)
     }
 
+    /// Encodes this `Any` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
     /// Encodes this `Any` into protobuf wire bytes.
     + fn to_proto_bytes() String {
         let sz = this.proto_size()
@@ -361,6 +580,28 @@ use valk.json
         let w = Writer.new(sz)
         this.encode_proto(w)
         return w.into_bytes()
+    }
+
+    /// Merges non-empty fields from `other` into this `Any`.
+    + fn merge_from(other: Any) {
+        if other.type_url.bytes > 0 : this.type_url = other.type_url
+        if other.value.bytes > 0 : this.value = other.value
+    }
+
+    /// Resets `type_url` and `value` to empty strings.
+    + fn clear() {
+        this.type_url = ""
+        this.value = ""
+    }
+
+    /// Returns a copy of this `Any`.
+    + fn clone() Any {
+        return Any { type_url: this.type_url, value: this.value }
+    }
+
+    /// Returns true if `other` has identical `type_url` and `value`.
+    + fn equals(other: Any) bool {
+        return this.type_url == other.type_url && this.value == other.value
     }
 
     /// Merges protobuf wire fields from `r`.
@@ -458,6 +699,61 @@ use valk.json
         each this.paths as p : w.write_string(1, p)
     }
 
+    /// Creates a `FieldMask` from `paths`.
+    + static fn from_paths(paths: Array[String]) FieldMask {
+        let copy = Array[String]{}
+        each paths as p : copy.append(p)
+        return FieldMask { paths: copy }
+    }
+
+    /// Returns true if `path` is present in `this.paths` (or covered by a parent prefix path).
+    + fn contains(path: String) bool {
+        each this.paths as p {
+            if p == path : return true
+            if path.starts_with(p) && path.bytes > p.bytes && path.get(p.bytes) == '.' : return true
+        }
+        return false
+    }
+
+    /// Returns a deduplicated `FieldMask` with redundant child paths removed (when a parent path is present).
+    + fn normalize() FieldMask {
+        let out = Array[String]{}
+        each this.paths as p {
+            if p.bytes == 0 : continue
+            let covered = false
+            each this.paths as other {
+                if other.bytes > 0 && other != p && p.starts_with(other) && p.bytes > other.bytes && p.get(other.bytes) == '.' {
+                    covered = true
+                    break
+                }
+            }
+            if !covered && !out.contains(p) : out.append(p)
+        }
+        return FieldMask { paths: out }
+    }
+
+    /// Validates that every path in this `FieldMask` resolves to a valid field in `desc`.
+    + fn is_valid(desc: MessageDescriptor, file: ?FileDescriptor (null), registry: ?SchemaRegistry (null)) bool {
+        each this.paths as p {
+            if !validate_field_mask_path(desc, p, file, registry) : return false
+        }
+        return true
+    }
+
+    /// Copies only the fields selected by this `FieldMask` from `src` into `dst`.
+    + fn apply_to(src: DynamicMessage, dst: DynamicMessage) {
+        each this.paths as p {
+            if p.bytes == 0 : continue
+            apply_field_mask_path(p, src, dst)
+        }
+    }
+
+    /// Encodes this `FieldMask` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) {
+        let w = Writer.to_buffer(buf)
+        this.encode_proto(w)
+    }
+
     /// Encodes this `FieldMask` into protobuf wire bytes.
     + fn to_proto_bytes() String {
         let sz = this.proto_size()
@@ -465,6 +761,34 @@ use valk.json
         let w = Writer.new(sz)
         this.encode_proto(w)
         return w.into_bytes()
+    }
+
+    /// Appends all paths from `other` into this `FieldMask`.
+    + fn merge_from(other: FieldMask) {
+        each other.paths as p : this.paths.append(p)
+    }
+
+    /// Clears all paths from this `FieldMask`.
+    + fn clear() {
+        this.paths.clear()
+    }
+
+    /// Returns a copy of this `FieldMask`.
+    + fn clone() FieldMask {
+        return FieldMask.from_paths(this.paths)
+    }
+
+    /// Returns true if `other` has the exact same `paths` in order.
+    + fn equals(other: FieldMask) bool {
+        if this.paths.length != other.paths.length : return false
+        let i: uint = 0
+        while i < this.paths.length {
+            let a = this.paths.get(i) ! ""
+            let b = other.paths.get(i) ! ""
+            if a != b : return false
+            i += 1
+        }
+        return true
     }
 
     /// Merges protobuf wire fields from `r`.
@@ -778,4 +1102,49 @@ fn parse_duration_string(text: String) (i64, i32) !Error {
     let s_i64 = neg ? -(sec.to(i64)) : sec.to(i64)
     let n_i32 = neg ? -nanos : nanos
     return (s_i64, n_i32)
+}
+
+fn validate_field_mask_path(desc: MessageDescriptor, path: String, file: ?FileDescriptor, registry: ?SchemaRegistry) bool {
+    if path.bytes == 0 : return false
+    let parts = path.split(".")
+    let cur = desc
+    let cur_file = file
+    let i: uint = 0
+    while i < parts.length {
+        let seg = parts.get(i) ! ""
+        let f = cur.field_by_name(seg) ?? return false
+        if i + 1 < parts.length {
+            if f.is_repeated || f.is_map || is_scalar_type(f.type_name) : return false
+            let probe = DynamicMessage.new(cur, cur_file, registry)
+            let next_desc, next_file = probe.resolve_message_with_file(f.type_name)
+            cur = next_desc ?? return false
+            cur_file = next_file
+        }
+        i += 1
+    }
+    return true
+}
+
+fn apply_field_mask_path(path: String, src: DynamicMessage, dst: DynamicMessage) {
+    let dot = path.index_of_byte('.') ! {
+        let v = src.get(path)
+        if isset(v) {
+            dst.set(path, v.clone())
+        } else {
+            dst.clear(path)
+        }
+        return
+    }
+    let head = path.range(0, dot)
+    let tail = path.range(dot + 1, path.bytes)
+    let src_sub = src.get_message(head) ?? return
+    let dst_sub = dst.get_message(head)
+    if !isset(dst_sub) {
+        let fresh = DynamicMessage.new(src_sub.descriptor, src_sub.file, src_sub.registry, dst.preserve_unknown_fields)
+        dst.set_message(head, fresh)
+        dst_sub = fresh
+    }
+    if isset(dst_sub) {
+        apply_field_mask_path(tail, src_sub, dst_sub)
+    }
 }

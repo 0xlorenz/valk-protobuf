@@ -1,0 +1,250 @@
+use protobuf
+
+test "Proto2 syntax: required, optional defaults, extension ranges, unpacked repeated, and validation" {
+    let schema = "
+syntax = \"proto2\";
+package legacy;
+
+enum Mode {
+    MODE_FAST = 1;
+    MODE_SAFE = 2;
+}
+
+message Config {
+    required string name = 1;
+    optional int32 retries = 2 [default = 3];
+    optional Mode mode = 3 [default = MODE_SAFE];
+    optional bool verbose = 4 [default = true];
+    repeated int32 ports = 5;
+    repeated int32 packed_ports = 6 [packed = true];
+    extensions 100 to 199, 500 to max;
+}
+"
+    let file = protobuf.parse_proto(schema) ! { assert(false) return }
+    assert(file.is_proto2 && !file.is_proto3)
+    file.validate() ! { assert(false) return }
+
+    let cfg = file.find_message("Config") ?? { assert(false) return }
+    assert(cfg.extension_ranges.length == 2)
+    let er0 = cfg.extension_ranges.get(0) ! { assert(false) return }
+    assert(er0.start == 100 && er0.end == 199)
+    let er1 = cfg.extension_ranges.get(1) ! { assert(false) return }
+    assert(er1.start == 500 && er1.end == protobuf.MAX_FIELD_NUMBER.to(i32))
+
+    let f_name = cfg.field_by_name("name") ?? { assert(false) return }
+    assert(f_name.is_required)
+    let f_ret = cfg.field_by_name("retries") ?? { assert(false) return }
+    assert(f_ret.is_optional && (f_ret.default_value ?? "") == "3")
+    let f_ports = cfg.field_by_name("ports") ?? { assert(false) return }
+    assert(!f_ports.is_packed_for(false))
+    let f_packed = cfg.field_by_name("packed_ports") ?? { assert(false) return }
+    assert(f_packed.is_packed_for(false))
+
+    // DynamicMessage proto2 validation catches missing required field
+    let msg = protobuf.DynamicMessage.new(cfg, file)
+    let missing_req = false
+    msg.validate() ! {
+        assert(E is .invalid_value)
+        missing_req = true
+    }
+    assert(missing_req)
+
+    // Default value lookup
+    let def_ret = msg.get_default_value("retries") ?? { assert(false) return }
+    assert(def_ret.int32_value == 3)
+    let def_mode = msg.get_default_value("mode") ?? { assert(false) return }
+    assert(def_mode.int32_value == 2)
+    let def_verb = msg.get_default_value("verbose") ?? { assert(false) return }
+    assert(def_verb.bool_value == true)
+
+    // Explicit presence in proto2: setting retries = 0 still encodes on wire
+    msg.set_string("name", "svc")
+    msg.set_int32("retries", 0)
+    msg.set_list("ports", Array[protobuf.DynamicValue]{ protobuf.DynamicValue.from_int32(80), protobuf.DynamicValue.from_int32(443) })
+    msg.set_list("packed_ports", Array[protobuf.DynamicValue]{ protobuf.DynamicValue.from_int32(8080), protobuf.DynamicValue.from_int32(8443) })
+    msg.validate() ! { assert(false) return }
+
+    let wire = msg.encode()
+    assert(wire.bytes == msg.proto_size())
+
+    // Verify field 5 (ports) was encoded UNPACKED (two varint tags) and field 6 (packed_ports) PACKED (one len tag)
+    let r = protobuf.Reader.new(wire)
+    let f5_varints: uint = 0
+    let f6_len: uint = 0
+    let saw_f2 = false
+    while true {
+        let tag = (r.next_tag() ! { assert(false) return }) ?? break
+        let num, wt = tag
+        if num == 2 { saw_f2 = true ; r.skip_field(wt) ! { assert(false) return } }
+        else if num == 5 { assert(wt == protobuf.WireType.varint) ; f5_varints += 1 ; r.skip_field(wt) ! { assert(false) return } }
+        else if num == 6 { assert(wt == protobuf.WireType.len) ; f6_len += 1 ; r.skip_field(wt) ! { assert(false) return } }
+        else { r.skip_field(wt) ! { assert(false) return } }
+    }
+    assert(saw_f2 && f5_varints == 2 && f6_len == 1)
+
+    // Proto3 rejects required fields, duplicate oneofs, and duplicate RPCs
+    let bad_req = protobuf.parse_proto("syntax = \"proto3\"; message M { required int32 x = 1; }") ! { assert(false) return }
+    let caught_req = false
+    bad_req.validate() ! { assert(E is .syntax_error) ; caught_req = true }
+    assert(caught_req)
+
+    let bad_svc = protobuf.parse_proto("syntax = \"proto3\"; message R {} service S { rpc A(R) returns (R); rpc A(R) returns (R); }") ! { assert(false) return }
+    let caught_rpc = false
+    bad_svc.validate() ! { assert(E is .syntax_error) ; caught_rpc = true }
+    assert(caught_rpc)
+
+    // Registry validates RPC input/output types and supports find_service
+    let reg = protobuf.SchemaRegistry.new(true)
+    let _ = reg.add_source("svc.proto", "syntax = \"proto3\"; package api; message Req {} service Greeter { rpc Hi(Req) returns (MissingResp); }") ! { assert(false) return }
+    assert(isset(reg.find_service("api.Greeter")))
+    let caught_unres_rpc = false
+    reg.validate_all() ! { assert(E is .unknown_type) ; caught_unres_rpc = true }
+    assert(caught_unres_rpc)
+}
+
+test "DynamicMessage reflection: merge_from, clone, equals, which_oneof, enum names, json_name, validate UTF-8" {
+    let schema = "
+syntax = \"proto3\";
+package refl;
+
+enum Color {
+    COLOR_UNSPECIFIED = 0;
+    COLOR_RED = 1;
+    COLOR_GREEN = 2;
+}
+
+message Sub {
+    string a = 1;
+    int32 b = 2;
+}
+
+message Item {
+    int32 id = 1;
+    string label = 2 [json_name = \"customLabel\"];
+    Color color = 3;
+    repeated int32 nums = 4;
+    map<string, int32> kv = 5;
+    Sub sub = 6;
+    oneof kind {
+        string text = 7;
+        int32 code = 8;
+    }
+}
+"
+    let file = protobuf.parse_proto(schema) ! { assert(false) return }
+    let item_desc = file.find_message("Item") ?? { assert(false) return }
+    let sub_desc = file.find_message("Sub") ?? { assert(false) return }
+
+    let m1 = protobuf.DynamicMessage.new(item_desc, file)
+    m1.set_int32("id", 10)
+    m1.set_string("label", "first")
+    m1.set_enum_by_name("color", "COLOR_RED") ! { assert(false) return }
+    assert((m1.get_enum_name("color") ?? "") == "COLOR_RED")
+    m1.set_list("nums", Array[protobuf.DynamicValue]{ protobuf.DynamicValue.from_int32(1) })
+    m1.set_map_entry("kv", protobuf.DynamicValue.from_string("k1"), protobuf.DynamicValue.from_int32(100))
+    let s1 = protobuf.DynamicMessage.new(sub_desc, file)
+    s1.set_string("a", "hello")
+    m1.set_message("sub", s1)
+    m1.set_string("text", "active-branch")
+    assert((m1.which_oneof("kind") ?? "") == "text")
+
+    // Custom json_name round-trip
+    let j = m1.to_json()
+    assert(j.contains("\"customLabel\":\"first\""))
+    let j_back = protobuf.DynamicMessage.from_json(item_desc, j, file) ! { assert(false) return }
+    assert(j_back.equals(m1))
+
+    // Clone independence
+    let cp = m1.clone()
+    assert(cp.equals(m1))
+    cp.set_int32("id", 99)
+    assert(!cp.equals(m1) && m1.get_int32("id") == 10)
+
+    // Merge semantics
+    let m2 = protobuf.DynamicMessage.new(item_desc, file)
+    m2.set_enum_by_name("color", "COLOR_GREEN") ! { assert(false) return }
+    m2.set_list("nums", Array[protobuf.DynamicValue]{ protobuf.DynamicValue.from_int32(2), protobuf.DynamicValue.from_int32(3) })
+    m2.set_map_entry("kv", protobuf.DynamicValue.from_string("k2"), protobuf.DynamicValue.from_int32(200))
+    let s2 = protobuf.DynamicMessage.new(sub_desc, file)
+    s2.set_int32("b", 77)
+    m2.set_message("sub", s2)
+    m2.set_int32("code", 404)
+
+    m1.merge_from(m2) ! { assert(false) return }
+    assert(m1.get_int32("id") == 10)
+    assert(m1.get_enum("color") == 2)
+    assert(m1.get_list("nums").length == 3)
+    assert(m1.get_map("kv").length == 2)
+    let msub = m1.get_message("sub") ?? { assert(false) return }
+    assert(msub.get_string("a") == "hello" && msub.get_int32("b") == 77)
+    assert((m1.which_oneof("kind") ?? "") == "code" && !m1.has("text"))
+
+    // encode_to & proto_size
+    let buf = ByteBuffer.new(64)
+    m1.encode_to(buf)
+    assert(buf.length == m1.proto_size())
+    let dec = protobuf.DynamicMessage.decode_slice(item_desc, buf, file) ! { assert(false) return }
+    assert(dec.equals(m1))
+
+    // UTF-8 validation catches invalid string bytes
+    m1.set_string("label", "bad\xffutf8")
+    let caught_utf8 = false
+    m1.validate(true) ! { assert(E is .invalid_value) ; caught_utf8 = true }
+    assert(caught_utf8)
+
+    // clear_all resets message
+    m1.clear_all()
+    assert(!m1.has("id") && !isset(m1.which_oneof("kind")) && m1.proto_size() == 0)
+}
+
+test "Wire additions: UnknownField parse/write, read_delimited_into, write_raw_field, Reader.reset_bytes" {
+    let w = protobuf.Writer.new()
+    w.write_int32(10, 42)
+    w.write_fixed32(11, 0x11223344)
+    w.write_fixed64(12, 0x0102030405060708)
+    w.write_bytes(13, "raw-unknown")
+    let raw_bytes = w.into_bytes()
+
+    let fields = protobuf.parse_unknown_fields(raw_bytes) ! { assert(false) return }
+    assert(fields.length == 4)
+    let f0 = fields.get(0) ! { assert(false) return }
+    assert(f0.field_number == 10 && f0.wire_type == protobuf.WireType.varint && f0.varint_value == 42)
+    let f1 = fields.get(1) ! { assert(false) return }
+    assert(f1.field_number == 11 && f1.wire_type == protobuf.WireType.fixed32 && f1.fixed32_value == 0x11223344)
+    let f2 = fields.get(2) ! { assert(false) return }
+    assert(f2.field_number == 12 && f2.wire_type == protobuf.WireType.fixed64 && f2.fixed64_value == 0x0102030405060708)
+    let f3 = fields.get(3) ! { assert(false) return }
+    assert(f3.field_number == 13 && f3.wire_type == protobuf.WireType.len && f3.bytes_value == "raw-unknown")
+
+    let w2 = protobuf.Writer.new()
+    protobuf.write_unknown_fields(w2, fields)
+    assert(w2.to_bytes() == raw_bytes)
+
+    // write_raw_field & Reader.reset_bytes
+    let r = protobuf.Reader.new(raw_bytes)
+    let t0 = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
+    let fn0, wt0 = t0
+    let payload0 = r.read_raw_field(wt0) ! { assert(false) return }
+    let w3 = protobuf.Writer.new()
+    w3.write_raw_field(fn0, wt0, payload0)
+    r.reset_bytes(w3.as_bytes())
+    let t0_again = (r.next_tag() ! { assert(false) return }) ?? { assert(false) return }
+    let fn0_again, _ = t0_again
+    assert(fn0_again == 10 && (r.read_int32() ! { assert(false) return }) == 42)
+
+    // read_delimited_into reusable ByteBuffer + write_delimited_into ByteBuffer fast-path
+    let ts1 = protobuf.Timestamp { seconds: 100, nanos: 5 }
+    let ts2 = protobuf.Timestamp { seconds: 200, nanos: 9 }
+    let stream = ByteBuffer.new(64)
+    let n1 = protobuf.write_delimited_into(ts1, stream) ! { assert(false) return }
+    let n2 = protobuf.write_delimited_into(ts2, stream) ! { assert(false) return }
+    assert(n1 + n2 == stream.length)
+
+    let br = stream.reader()
+    let frame = ByteBuffer.new(32)
+    assert(protobuf.read_delimited_into(br, frame) ! { assert(false) return })
+    assert((protobuf.Timestamp.decode_proto(frame) ! { assert(false) return }).equals(ts1))
+    assert(protobuf.read_delimited_into(br, frame) ! { assert(false) return })
+    assert((protobuf.Timestamp.decode_proto(frame) ! { assert(false) return }).equals(ts2))
+    assert(!(protobuf.read_delimited_into(br, frame) ! { assert(false) return }))
+}

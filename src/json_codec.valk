@@ -296,7 +296,8 @@ fn dynamic_to_json(msg: DynamicMessage, options: ?JsonOptions (null)) String {
     return json.encode(jval, opts.pretty)
 }
 
-fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) json.Value {
+/// Converts a `DynamicMessage` into a canonical proto3 `json.Value`.
++ fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) json.Value {
     let full = msg.full_message_name()
 
     // Special Well-Known Types canonical JSON mappings
@@ -312,6 +313,10 @@ fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) json.Value {
         each paths as p : out.append(snake_to_camel(p.string_value))
         return out.join(",")
     }
+    if full == "google.protobuf.Any" {
+        let any_json = wkt_any_to_json(msg, opts)
+        if isset(any_json) : return any_json
+    }
     if full == "google.protobuf.DoubleValue" : return json_value_from_f64(msg.get_double("value"))
     if full == "google.protobuf.FloatValue" : return json_value_from_f32(msg.get_float("value"))
     if full == "google.protobuf.Int64Value" : return json_value_from_i64(msg.get_int64("value"))
@@ -325,9 +330,10 @@ fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) json.Value {
     if full == "google.protobuf.ListValue" : return wkt_list_value_to_json(msg, opts)
     if full == "google.protobuf.Struct" : return wkt_struct_to_json(msg, opts)
 
+    let proto3 = msg.is_proto3()
     let obj = Map[json.Value]{}
     each msg.descriptor.fields as field {
-        let jname = opts.use_proto_names ? field.name : snake_to_camel(field.name)
+        let jname = opts.use_proto_names ? field.name : field.json_name
         let val = msg.get(field.name)
 
         if field.is_map {
@@ -359,19 +365,89 @@ fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) json.Value {
         }
 
         if !isset(val) {
-            if opts.emit_default_values && !field.is_optional && !field.is_oneof && (is_scalar_type(field.type_name) || msg.is_enum_type(field.type_name)) {
+            if opts.emit_default_values && proto3 && !field.is_optional && !field.is_oneof && (is_scalar_type(field.type_name) || msg.is_enum_type(field.type_name)) {
                 let def = default_dynamic_value(field.type_name)
                 obj.set(jname, dynamic_single_to_json(msg, field.type_name, def, opts))
             }
             continue
         }
 
-        let explicit = field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
+        let explicit = !proto3 || field.is_required || field.is_optional || field.is_oneof || val.kind == DynamicKind.message_val
         if !explicit && !opts.emit_default_values && val.is_zero_value() : continue
 
         obj.set(jname, dynamic_single_to_json(msg, field.type_name, val, opts))
     }
     return obj
+}
+
+fn is_special_json_wkt(full_name: String) bool {
+    match full_name {
+        "google.protobuf.Timestamp", "google.protobuf.Duration", "google.protobuf.FieldMask",
+        "google.protobuf.Any", "google.protobuf.Value", "google.protobuf.ListValue",
+        "google.protobuf.Struct", "google.protobuf.DoubleValue", "google.protobuf.FloatValue",
+        "google.protobuf.Int64Value", "google.protobuf.UInt64Value", "google.protobuf.Int32Value",
+        "google.protobuf.UInt32Value", "google.protobuf.BoolValue", "google.protobuf.StringValue",
+        "google.protobuf.BytesValue" => return true
+        default => return false
+    }
+}
+
+fn any_type_name_from_url(type_url: String) String {
+    let i = type_url.bytes
+    while i > 0 {
+        i -= 1
+        if type_url.get(i) == '/' {
+            return type_url.range(i + 1, type_url.bytes)
+        }
+    }
+    return type_url
+}
+
+fn wkt_any_to_json(msg: DynamicMessage, opts: JsonOptions) ?json.Value {
+    let type_url = msg.get_string("type_url")
+    if type_url.bytes == 0 : return Map[json.Value]{}
+    let reg = msg.registry ?? return null
+    let tname = any_type_name_from_url(type_url)
+    let target_desc = reg.find_message(tname) ?? return null
+    let target_file = reg.file_for_type(tname)
+    let unpacked = DynamicMessage.decode_slice(target_desc, msg.get_string("value"), target_file, reg) ! return null
+    let inner = dynamic_to_json_value(unpacked, opts)
+    if is_special_json_wkt(tname) {
+        let obj = Map[json.Value]{}
+        obj.set("@type", type_url)
+        obj.set("value", inner)
+        return obj
+    }
+    let obj = inner.object_value() ! Map[json.Value]{}
+    let out = Map[json.Value]{}
+    out.set("@type", type_url)
+    each obj as v, k : out.set(k, v)
+    return out
+}
+
+fn wkt_any_from_json(msg: DynamicMessage, val: json.Value, opts: JsonOptions) ?DynamicMessage !Error {
+    let obj = val.object_value() ! throw .invalid_value("Expected JSON object for google.protobuf.Any", 0)
+    if obj.length == 0 : return msg
+    let at_type = obj.get("@type") ! return null
+    let type_url = json_parse_string(at_type) !>
+    let reg = msg.registry ?? throw .unknown_type("SchemaRegistry is required to decode google.protobuf.Any with '@type'", 0)
+    let tname = any_type_name_from_url(type_url)
+    let target_desc = reg.find_message(tname) ?? throw .unknown_type("Unknown Any '@type': '%{type_url}'", 0)
+    let target_file = reg.file_for_type(tname)
+    let unpacked: DynamicMessage = DynamicMessage.new(target_desc, target_file, reg)
+    if is_special_json_wkt(tname) {
+        let wv: json.Value = obj.get("value") ! null
+        unpacked = dynamic_from_json_value(target_desc, wv, target_file, opts, reg) !>
+    } else {
+        let sub_obj = Map[json.Value]{}
+        each obj as v, k {
+            if k != "@type" : sub_obj.set(k, v)
+        }
+        unpacked = dynamic_from_json_value(target_desc, sub_obj, target_file, opts, reg) !>
+    }
+    msg.set_string("type_url", type_url)
+    msg.set_bytes("value", unpacked.encode())
+    return msg
 }
 
 fn wkt_value_to_json(msg: DynamicMessage, opts: JsonOptions) json.Value {
@@ -436,6 +512,7 @@ fn dynamic_single_to_json(msg: DynamicMessage, type_name: String, val: DynamicVa
             if !opts.enums_as_ints {
                 let edesc = msg.resolve_enum(type_name)
                 if isset(edesc) {
+                    if edesc.name == "NullValue" && (type_name == "google.protobuf.NullValue" || type_name == ".google.protobuf.NullValue") : return null
                     let ev = edesc.value_by_number(val.int32_value)
                     if isset(ev) : return ev.name
                 }
@@ -458,7 +535,8 @@ fn dynamic_from_json(
     return dynamic_from_json_value(descriptor, val, file, options, registry) !>
 }
 
-fn dynamic_from_json_value(
+/// Decodes a canonical proto3 `json.Value` into a `DynamicMessage`.
++ fn dynamic_from_json_value(
     descriptor: MessageDescriptor,
     val: json.Value,
     file: ?FileDescriptor (null),
@@ -494,6 +572,10 @@ fn dynamic_from_json_value(
         }
         return msg
     }
+    if full == "google.protobuf.Any" {
+        let decoded_any = wkt_any_from_json(msg, val, opts) !>
+        if isset(decoded_any) : return decoded_any
+    }
     if full == "google.protobuf.DoubleValue" { msg.set_double("value", json_parse_f64(val) !>) ; return msg }
     if full == "google.protobuf.FloatValue" { msg.set_float("value", json_parse_f32(val) !>) ; return msg }
     if full == "google.protobuf.Int64Value" { msg.set_int64("value", json_parse_i64(val) !>) ; return msg }
@@ -509,11 +591,12 @@ fn dynamic_from_json_value(
 
     let obj = val.object_value() ! throw .invalid_value("Expected JSON object for message '%{descriptor.name}'", 0)
 
-    // Build lookup by both lowerCamelCase and original proto snake_case name
+    // Build lookup by proto name, lowerCamelCase, and custom json_name
     let by_name = Map[FieldDescriptor]{}
     each descriptor.fields as f {
         by_name.set(f.name, f)
         by_name.set(snake_to_camel(f.name), f)
+        by_name.set(f.json_name, f)
     }
 
     let seen_oneofs = Map[String]{}
@@ -525,7 +608,7 @@ fn dynamic_from_json_value(
             continue
         }
         if jv.is_null {
-            // In proto3 JSON, null means field is unset (except for google.protobuf.Value which handles null above)
+            // In proto3 JSON, null means field is unset except for google.protobuf.Value and google.protobuf.NullValue
             if !field.is_repeated && !field.is_map {
                 let sub_desc, sub_file = msg.resolve_message_with_file(field.type_name)
                 if isset(sub_desc) {
@@ -534,6 +617,8 @@ fn dynamic_from_json_value(
                         let wv = wkt_value_from_json(probe, jv, opts) !>
                         msg.set(field.name, DynamicValue.from_message(wv))
                     }
+                } else if field.type_name == "google.protobuf.NullValue" || field.type_name == ".google.protobuf.NullValue" {
+                    msg.set_enum(field.name, 0)
                 }
             }
             continue

@@ -1,0 +1,1055 @@
+// Binary google.protobuf.FileDescriptorSet / FileDescriptorProto wire codec
+// (compatible with `protoc --descriptor_set_out` and gRPC Server Reflection).
+
+/// Encodes `file` as a binary `google.protobuf.FileDescriptorProto` wire message.
++ fn encode_file_descriptor_proto(file: FileDescriptor, registry: ?SchemaRegistry (null)) String {
+    let w = Writer.new(256)
+    write_file_descriptor_proto(w, file, registry)
+    return w.into_bytes()
+}
+
+/// Decodes a binary `google.protobuf.FileDescriptorProto` wire message into a `FileDescriptor`.
++ fn decode_file_descriptor_proto(data: local &[u8]) FileDescriptor !Error {
+    let r = Reader.from_bytes(data)
+    return read_file_descriptor_proto(r) !>
+}
+
+/// Encodes all files in `registry` as a binary `google.protobuf.FileDescriptorSet` wire message.
++ fn encode_file_descriptor_set(registry: SchemaRegistry) String {
+    let w = Writer.new(512)
+    let i: uint = 0
+    while i < registry.files.length {
+        let f = registry.files.get(i) ! FileDescriptor {}
+        let path = registry.file_paths.get(i) ! f.name
+        if f.name.bytes == 0 && path.bytes > 0 : f.name = path
+        let mark = w.begin_len_delimited(1)
+        write_file_descriptor_proto(w, f, registry)
+        w.end_len_delimited(mark)
+        i += 1
+    }
+    return w.into_bytes()
+}
+
+/// Decodes a binary `google.protobuf.FileDescriptorSet` wire message into a new `SchemaRegistry`.
++ fn decode_file_descriptor_set(data: local &[u8], include_well_known: bool (true)) SchemaRegistry !Error {
+    let reg = SchemaRegistry.new(include_well_known)
+    add_file_descriptor_set(reg, data) !>
+    return reg
+}
+
+/// Decodes a binary `google.protobuf.FileDescriptorSet` and registers all contained files in `registry`.
++ fn add_file_descriptor_set(registry: SchemaRegistry, data: local &[u8]) !Error {
+    let r = Reader.from_bytes(data)
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        if num == 1 {
+            r.expect_wire_type(wt, WireType.len) !>
+            let sr = r.read_submessage() !>
+            let f = read_file_descriptor_proto(sr) !>
+            let path = f.name.bytes > 0 ? f.name : "descriptor_%{registry.files.length}.proto"
+            registry.add_file(path, f)
+        } else {
+            r.skip_field(wt) !>
+        }
+    }
+}
+
+// --- Encoder helpers ---
+
+fn write_file_descriptor_proto(w: Writer, file: FileDescriptor, reg: ?SchemaRegistry) {
+    if file.name.bytes > 0 : w.write_string(1, file.name)
+    if file.package_name.bytes > 0 : w.write_string(2, file.package_name)
+
+    let pub_idx = Array[i32]{}
+    let weak_idx = Array[i32]{}
+    let i: uint = 0
+    while i < file.imports.length {
+        let imp = file.imports.get(i) ! ImportDescriptor { path: "" }
+        w.write_string(3, imp.path)
+        if imp.is_public : pub_idx.append(i.to(i32))
+        if imp.is_weak : weak_idx.append(i.to(i32))
+        i += 1
+    }
+
+    let empty_scope = Array[String]{}
+    each file.messages as m {
+        let mark = w.begin_len_delimited(4)
+        write_descriptor_proto(w, m, file, reg, empty_scope)
+        w.end_len_delimited(mark)
+    }
+    each file.enums as e {
+        let mark = w.begin_len_delimited(5)
+        write_enum_descriptor_proto(w, e)
+        w.end_len_delimited(mark)
+    }
+    each file.services as svc {
+        let mark = w.begin_len_delimited(6)
+        write_service_descriptor_proto(w, svc, file, reg)
+        w.end_len_delimited(mark)
+    }
+    each file.extensions as ext {
+        each ext.fields as ef {
+            let mark = w.begin_len_delimited(7)
+            write_field_descriptor_proto(w, ef, file, reg, empty_scope, -1, false, ext.extendee)
+            w.end_len_delimited(mark)
+        }
+    }
+    if file.options.length > 0 {
+        let om = w.begin_len_delimited(8)
+        write_file_options_proto(w, file.options)
+        w.end_len_delimited(om)
+    }
+    each pub_idx as idx : w.write_int32(10, idx)
+    each weak_idx as idx : w.write_int32(11, idx)
+    if file.syntax.bytes > 0 && file.syntax != "proto2" {
+        w.write_string(12, file.syntax)
+    }
+}
+
+fn write_file_options_proto(w: Writer, options: Array[ProtoOption]) {
+    each options as opt {
+        match opt.name {
+            "java_package" => w.write_string(1, opt.value)
+            "java_outer_classname" => w.write_string(8, opt.value)
+            "optimize_for" => {
+                if opt.value == "SPEED" : w.write_enum(9, 1)
+                else if opt.value == "CODE_SIZE" : w.write_enum(9, 2)
+                else if opt.value == "LITE_RUNTIME" : w.write_enum(9, 3)
+            }
+            "java_multiple_files" => w.write_bool(10, opt.value == "true")
+            "go_package" => w.write_string(11, opt.value)
+            "deprecated" => w.write_bool(23, opt.value == "true")
+            "objc_class_prefix" => w.write_string(36, opt.value)
+            "csharp_namespace" => w.write_string(37, opt.value)
+            "swift_prefix" => w.write_string(39, opt.value)
+            "php_class_prefix" => w.write_string(40, opt.value)
+            "php_namespace" => w.write_string(41, opt.value)
+            "ruby_package" => w.write_string(45, opt.value)
+            default => {}
+        }
+    }
+}
+
+fn write_descriptor_proto(w: Writer, m: MessageDescriptor, file: FileDescriptor, reg: ?SchemaRegistry, parent_scope: Array[String]) {
+    let scope = Array[String]{}
+    each parent_scope as s : scope.append(s)
+    scope.append(m.name)
+
+    w.write_string(1, m.name)
+
+    // Collect oneof names (real oneofs + synthetic oneofs for proto3 optional fields)
+    let oneof_names = Array[String]{}
+    each m.oneofs as o : oneof_names.append(o.name)
+
+    let synth_oneof_indices = Map[i32]{}
+    if file.is_proto3 {
+        each m.fields as f {
+            if f.is_optional && !f.is_oneof {
+                synth_oneof_indices.set(f.name, oneof_names.length.to(i32))
+                oneof_names.append("_%{f.name}")
+            }
+        }
+    }
+
+    // Fields (maps become repeated message fields pointing to synthetic <PascalName>Entry nested messages)
+    let map_entries = Array[FieldDescriptor]{}
+    each m.fields as f {
+        if f.is_map {
+            map_entries.append(f)
+            let entry_name = map_entry_type_name(f.name)
+            let entry_full = build_full_name(file.package_name, scope, entry_name)
+            let mark = w.begin_len_delimited(2)
+            w.write_string(1, f.name)
+            w.write_int32(3, f.number.to(i32))
+            w.write_enum(4, 3) // LABEL_REPEATED
+            w.write_enum(5, 11) // TYPE_MESSAGE
+            w.write_string(6, ".%{entry_full}")
+            w.write_string(10, f.json_name)
+            if f.options.length > 0 {
+                let fm = w.begin_len_delimited(8)
+                write_field_options_proto(w, f.options)
+                w.end_len_delimited(fm)
+            }
+            w.end_len_delimited(mark)
+            continue
+        }
+
+        let oneof_idx: i32 = -1
+        let is_proto3_opt = false
+        if f.is_oneof {
+            let oi: uint = 0
+            while oi < m.oneofs.length {
+                let o = m.oneofs.get(oi) ! OneofDescriptor { name: "" }
+                if o.name == f.oneof_name {
+                    oneof_idx = oi.to(i32)
+                    break
+                }
+                oi += 1
+            }
+        } else if synth_oneof_indices.has(f.name) {
+            oneof_idx = synth_oneof_indices.get(f.name) ! -1
+            is_proto3_opt = true
+        }
+
+        let mark = w.begin_len_delimited(2)
+        write_field_descriptor_proto(w, f, file, reg, scope, oneof_idx, is_proto3_opt, "")
+        w.end_len_delimited(mark)
+    }
+
+    // Nested messages + synthetic map_entry messages
+    each m.nested_messages as nm {
+        let mark = w.begin_len_delimited(3)
+        write_descriptor_proto(w, nm, file, reg, scope)
+        w.end_len_delimited(mark)
+    }
+    each map_entries as mf {
+        let mark = w.begin_len_delimited(3)
+        write_map_entry_descriptor_proto(w, mf, file, reg, scope)
+        w.end_len_delimited(mark)
+    }
+
+    // Nested enums
+    each m.nested_enums as ne {
+        let mark = w.begin_len_delimited(4)
+        write_enum_descriptor_proto(w, ne)
+        w.end_len_delimited(mark)
+    }
+
+    // Extension ranges (end is EXCLUSIVE in DescriptorProto.ExtensionRange)
+    each m.extension_ranges as er {
+        let mark = w.begin_len_delimited(5)
+        w.write_int32(1, er.start)
+        let excl_end: i32 = er.end >= MAX_FIELD_NUMBER.to(i32) ? MAX_FIELD_NUMBER.to(i32) + 1 : er.end + 1
+        w.write_int32(2, excl_end)
+        w.end_len_delimited(mark)
+    }
+
+    // Nested extensions
+    each m.extensions as ext {
+        each ext.fields as ef {
+            let mark = w.begin_len_delimited(6)
+            write_field_descriptor_proto(w, ef, file, reg, scope, -1, false, ext.extendee)
+            w.end_len_delimited(mark)
+        }
+    }
+
+    // MessageOptions
+    let has_msg_opts = false
+    each m.options as opt {
+        if opt.name == "deprecated" || opt.name == "map_entry" : has_msg_opts = true
+    }
+    if has_msg_opts {
+        let om = w.begin_len_delimited(7)
+        each m.options as opt {
+            if opt.name == "deprecated" : w.write_bool(3, opt.value == "true")
+            else if opt.name == "map_entry" : w.write_bool(7, opt.value == "true")
+        }
+        w.end_len_delimited(om)
+    }
+
+    // Oneofs
+    each oneof_names as oname {
+        let mark = w.begin_len_delimited(8)
+        w.write_string(1, oname)
+        w.end_len_delimited(mark)
+    }
+
+    // Reserved ranges (end is EXCLUSIVE in DescriptorProto.ReservedRange)
+    each m.reserved_ranges as rr {
+        let mark = w.begin_len_delimited(9)
+        w.write_int32(1, rr.start)
+        let excl_end: i32 = rr.end >= MAX_FIELD_NUMBER.to(i32) ? MAX_FIELD_NUMBER.to(i32) + 1 : rr.end + 1
+        w.write_int32(2, excl_end)
+        w.end_len_delimited(mark)
+    }
+
+    // Reserved names
+    each m.reserved_names as rn : w.write_string(10, rn)
+}
+
+fn write_map_entry_descriptor_proto(w: Writer, mf: FieldDescriptor, file: FileDescriptor, reg: ?SchemaRegistry, scope: Array[String]) {
+    w.write_string(1, map_entry_type_name(mf.name))
+
+    let kf = FieldDescriptor { name: "key", number: 1, type_name: mf.map_key_type, label: FieldLabel.optional }
+    let km = w.begin_len_delimited(2)
+    write_field_descriptor_proto(w, kf, file, reg, scope, -1, false, "")
+    w.end_len_delimited(km)
+
+    let vf = FieldDescriptor { name: "value", number: 2, type_name: mf.map_value_type, label: FieldLabel.optional }
+    let vm = w.begin_len_delimited(2)
+    write_field_descriptor_proto(w, vf, file, reg, scope, -1, false, "")
+    w.end_len_delimited(vm)
+
+    let om = w.begin_len_delimited(7)
+    w.write_bool(7, true) // map_entry = true
+    w.end_len_delimited(om)
+}
+
+fn write_field_descriptor_proto(
+    w: Writer,
+    f: FieldDescriptor,
+    file: FileDescriptor,
+    reg: ?SchemaRegistry,
+    scope: Array[String],
+    oneof_idx: i32,
+    proto3_optional: bool,
+    extendee: String
+) {
+    w.write_string(1, f.name)
+    if extendee.bytes > 0 {
+        w.write_string(2, resolve_full_type_for_descriptor(extendee, file, reg, scope, false))
+    }
+    w.write_int32(3, f.number.to(i32))
+
+    let label_num: i32 = 1 // OPTIONAL
+    if f.is_required : label_num = 2
+    else if f.is_repeated : label_num = 3
+    w.write_enum(4, label_num)
+
+    let scalar_num = scalar_descriptor_type_num(f.type_name)
+    if scalar_num > 0 {
+        w.write_enum(5, scalar_num)
+    } else {
+        let is_enum = is_descriptor_enum(f.type_name, file, reg, scope)
+        w.write_enum(5, is_enum ? 14 : 11) // TYPE_ENUM or TYPE_MESSAGE
+        w.write_string(6, resolve_full_type_for_descriptor(f.type_name, file, reg, scope, is_enum))
+    }
+
+    let def = f.default_value
+    if isset(def) : w.write_string(7, def)
+
+    let has_fopts = false
+    each f.options as opt {
+        if opt.name == "packed" || opt.name == "deprecated" : has_fopts = true
+    }
+    if has_fopts {
+        let om = w.begin_len_delimited(8)
+        write_field_options_proto(w, f.options)
+        w.end_len_delimited(om)
+    }
+
+    if oneof_idx >= 0 : w.write_int32(9, oneof_idx)
+    w.write_string(10, f.json_name)
+    if proto3_optional : w.write_bool(17, true)
+}
+
+fn write_field_options_proto(w: Writer, options: Array[ProtoOption]) {
+    each options as opt {
+        if opt.name == "packed" : w.write_bool(2, opt.value == "true")
+        else if opt.name == "deprecated" : w.write_bool(3, opt.value == "true")
+    }
+}
+
+fn write_enum_descriptor_proto(w: Writer, e: EnumDescriptor) {
+    w.write_string(1, e.name)
+    each e.values as v {
+        let vm = w.begin_len_delimited(2)
+        w.write_string(1, v.name)
+        w.write_int32(2, v.number)
+        let dep = false
+        each v.options as opt {
+            if opt.name == "deprecated" && opt.value == "true" : dep = true
+        }
+        if dep {
+            let om = w.begin_len_delimited(3)
+            w.write_bool(1, true)
+            w.end_len_delimited(om)
+        }
+        w.end_len_delimited(vm)
+    }
+    let has_dep = false
+    each e.options as opt {
+        if opt.name == "deprecated" && opt.value == "true" : has_dep = true
+    }
+    if e.allow_alias || has_dep {
+        let om = w.begin_len_delimited(3)
+        if e.allow_alias : w.write_bool(2, true)
+        if has_dep : w.write_bool(3, true)
+        w.end_len_delimited(om)
+    }
+    // EnumReservedRange end is INCLUSIVE in descriptor.proto
+    each e.reserved_ranges as rr {
+        let rm = w.begin_len_delimited(4)
+        w.write_int32(1, rr.start)
+        w.write_int32(2, rr.end)
+        w.end_len_delimited(rm)
+    }
+    each e.reserved_names as rn : w.write_string(5, rn)
+}
+
+fn write_service_descriptor_proto(w: Writer, svc: ServiceDescriptor, file: FileDescriptor, reg: ?SchemaRegistry) {
+    let empty_scope = Array[String]{}
+    w.write_string(1, svc.name)
+    each svc.methods as rpc {
+        let mm = w.begin_len_delimited(2)
+        w.write_string(1, rpc.name)
+        w.write_string(2, resolve_full_type_for_descriptor(rpc.input_type, file, reg, empty_scope, false))
+        w.write_string(3, resolve_full_type_for_descriptor(rpc.output_type, file, reg, empty_scope, false))
+        let dep = false
+        each rpc.options as opt {
+            if opt.name == "deprecated" && opt.value == "true" : dep = true
+        }
+        if dep {
+            let om = w.begin_len_delimited(4)
+            w.write_bool(33, true)
+            w.end_len_delimited(om)
+        }
+        if rpc.client_streaming : w.write_bool(5, true)
+        if rpc.server_streaming : w.write_bool(6, true)
+        w.end_len_delimited(mm)
+    }
+    let sdep = false
+    each svc.options as opt {
+        if opt.name == "deprecated" && opt.value == "true" : sdep = true
+    }
+    if sdep {
+        let om = w.begin_len_delimited(3)
+        w.write_bool(33, true)
+        w.end_len_delimited(om)
+    }
+}
+
+// --- Decoder helpers ---
+
+fn read_file_descriptor_proto(r: Reader) FileDescriptor !Error {
+    let file = FileDescriptor { syntax: "proto2" }
+    let dep_paths = Array[String]{}
+    let pub_indices = Array[i32]{}
+    let weak_indices = Array[i32]{}
+    let ext_fields = Array[(String, FieldDescriptor)]{}
+
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        match num {
+            1 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                file.name = r.read_string() !>
+            }
+            2 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                file.package_name = r.read_string() !>
+            }
+            3 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                dep_paths.append(r.read_string() !>)
+            }
+            4 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let m, _ = read_descriptor_proto(sr) !>
+                file.messages.append(m)
+            }
+            5 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                file.enums.append(read_enum_descriptor_proto(sr) !>)
+            }
+            6 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                file.services.append(read_service_descriptor_proto(sr) !>)
+            }
+            7 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let f, _, _, ext_name = read_field_descriptor_proto(sr) !>
+                ext_fields.append((ext_name, f))
+            }
+            8 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                read_file_options_proto(sr, file.options) !>
+            }
+            10 => {
+                if wt == WireType.len : r.read_packed_int32_into(pub_indices) !>
+                else {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    pub_indices.append(r.read_int32() !>)
+                }
+            }
+            11 => {
+                if wt == WireType.len : r.read_packed_int32_into(weak_indices) !>
+                else {
+                    r.expect_wire_type(wt, WireType.varint) !>
+                    weak_indices.append(r.read_int32() !>)
+                }
+            }
+            12 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let syn = r.read_string() !>
+                if syn.bytes > 0 : file.syntax = syn
+            }
+            default => r.skip_field(wt) !>
+        }
+    }
+
+    let i: uint = 0
+    while i < dep_paths.length {
+        let p = dep_paths.get(i) ! ""
+        let idx_i32 = i.to(i32)
+        file.imports.append(ImportDescriptor {
+            path: p
+            is_public: pub_indices.contains(idx_i32)
+            is_weak: weak_indices.contains(idx_i32)
+        })
+        i += 1
+    }
+
+    group_extension_fields(ext_fields, file.extensions)
+
+    // Normalize proto3 non-optional singular field labels (descriptor.proto encodes all singular fields as LABEL_OPTIONAL)
+    if file.is_proto3 {
+        each file.messages as m : normalize_proto3_message_labels(m)
+    }
+
+    return file
+}
+
+fn normalize_proto3_message_labels(m: MessageDescriptor) {
+    each m.fields as f {
+        if f.is_optional && !f.is_oneof {
+            let p3opt = f.get_option("__proto3_optional")
+            if isset(p3opt) {
+                remove_field_option(f.options, "__proto3_optional")
+            } else {
+                f.label = FieldLabel.none
+            }
+        }
+    }
+    each m.nested_messages as nm : normalize_proto3_message_labels(nm)
+}
+
+fn remove_field_option(opts: Array[ProtoOption], name: String) {
+    let i: uint = 0
+    while i < opts.length {
+        let o = opts.get(i) ! ProtoOption { name: "", value: "" }
+        if o.name == name {
+            opts.remove(i)
+            return
+        }
+        i += 1
+    }
+}
+
+fn read_file_options_proto(r: Reader, out: Array[ProtoOption]) !Error {
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        match num {
+            1 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "java_package", value: r.read_string() !> }) }
+            8 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "java_outer_classname", value: r.read_string() !> }) }
+            9 => {
+                r.expect_wire_type(wt, WireType.varint) !>
+                let v = r.read_enum() !>
+                let s = v == 2 ? "CODE_SIZE" : (v == 3 ? "LITE_RUNTIME" : "SPEED")
+                out.append(ProtoOption { name: "optimize_for", value: s })
+            }
+            10 => { r.expect_wire_type(wt, WireType.varint) !> ; out.append(ProtoOption { name: "java_multiple_files", value: (r.read_bool() !>) ? "true" : "false" }) }
+            11 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "go_package", value: r.read_string() !> }) }
+            23 => { r.expect_wire_type(wt, WireType.varint) !> ; out.append(ProtoOption { name: "deprecated", value: (r.read_bool() !>) ? "true" : "false" }) }
+            36 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "objc_class_prefix", value: r.read_string() !> }) }
+            37 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "csharp_namespace", value: r.read_string() !> }) }
+            39 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "swift_prefix", value: r.read_string() !> }) }
+            40 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "php_class_prefix", value: r.read_string() !> }) }
+            41 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "php_namespace", value: r.read_string() !> }) }
+            45 => { r.expect_wire_type(wt, WireType.len) !> ; out.append(ProtoOption { name: "ruby_package", value: r.read_string() !> }) }
+            default => r.skip_field(wt) !>
+        }
+    }
+}
+
+fn read_descriptor_proto(r: Reader) (MessageDescriptor, bool) !Error {
+    let m = MessageDescriptor { name: "" }
+    let is_map_entry = false
+    let oneof_names = Array[String]{}
+    let raw_fields = Array[(FieldDescriptor, i32, bool)]{}
+    let map_entries = Map[MessageDescriptor]{}
+    let ext_fields = Array[(String, FieldDescriptor)]{}
+
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        match num {
+            1 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                m.name = r.read_string() !>
+            }
+            2 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let f, oidx, p3opt, _ = read_field_descriptor_proto(sr) !>
+                raw_fields.append((f, oidx, p3opt))
+            }
+            3 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let nested, nested_is_map = read_descriptor_proto(sr) !>
+                if nested_is_map {
+                    map_entries.set(nested.name, nested)
+                } else {
+                    m.nested_messages.append(nested)
+                }
+            }
+            4 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                m.nested_enums.append(read_enum_descriptor_proto(sr) !>)
+            }
+            5 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                m.extension_ranges.append(read_exclusive_range(sr) !>)
+            }
+            6 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let f, _, _, ext_name = read_field_descriptor_proto(sr) !>
+                ext_fields.append((ext_name, f))
+            }
+            7 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                while true {
+                    let ot = (sr.next_tag() !>) ?? break
+                    let onum, owt = ot
+                    if onum == 3 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        m.options.append(ProtoOption { name: "deprecated", value: (sr.read_bool() !>) ? "true" : "false" })
+                    } else if onum == 7 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        is_map_entry = sr.read_bool() !>
+                    } else {
+                        sr.skip_field(owt) !>
+                    }
+                }
+            }
+            8 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let oname = ""
+                while true {
+                    let ot = (sr.next_tag() !>) ?? break
+                    let onum, owt = ot
+                    if onum == 1 {
+                        sr.expect_wire_type(owt, WireType.len) !>
+                        oname = sr.read_string() !>
+                    } else {
+                        sr.skip_field(owt) !>
+                    }
+                }
+                oneof_names.append(oname)
+            }
+            9 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                m.reserved_ranges.append(read_exclusive_range(sr) !>)
+            }
+            10 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                m.reserved_names.append(r.read_string() !>)
+            }
+            default => r.skip_field(wt) !>
+        }
+    }
+
+    // Track which oneof indices are synthetic (used only by proto3_optional fields)
+    let synth_oneofs = Array[i32]{}
+    each raw_fields as item {
+        let _, oidx, p3opt = item
+        if p3opt && oidx >= 0 : synth_oneofs.append(oidx)
+    }
+
+    let real_oneofs = Map[OneofDescriptor]{}
+    let oi: uint = 0
+    while oi < oneof_names.length {
+        if !synth_oneofs.contains(oi.to(i32)) {
+            let oname = oneof_names.get(oi) ! ""
+            let od = OneofDescriptor { name: oname }
+            m.oneofs.append(od)
+            real_oneofs.set(oname, od)
+        }
+        oi += 1
+    }
+
+    each raw_fields as item {
+        let f, oidx, p3opt = item
+        // Reconstruct map<K, V> fields from synthetic map_entry nested messages
+        if f.is_repeated && !is_scalar_type(f.type_name) {
+            let short_name = last_dot_segment(f.type_name)
+            let entry_desc = map_entries.get(short_name) ! null
+            if isset(entry_desc) {
+                let kf = entry_desc.field_by_number(1)
+                let vf = entry_desc.field_by_number(2)
+                if isset(kf) && isset(vf) {
+                    f.is_map = true
+                    f.label = FieldLabel.none
+                    f.map_key_type = kf.type_name
+                    f.map_value_type = vf.type_name
+                    f.type_name = "map<%{kf.type_name}, %{vf.type_name}>"
+                }
+            }
+        }
+        if p3opt {
+            f.label = FieldLabel.optional
+            f.options.append(ProtoOption { name: "__proto3_optional", value: "true" })
+        } else if oidx >= 0 && oidx.to(uint) < oneof_names.length {
+            let oname = oneof_names.get(oidx.to(uint)) ! ""
+            f.oneof_name = oname
+            f.label = FieldLabel.none
+            let od = real_oneofs.get(oname) ! null
+            if isset(od) : od.fields.append(f)
+        }
+        m.fields.append(f)
+    }
+
+    group_extension_fields(ext_fields, m.extensions)
+    return (m, is_map_entry)
+}
+
+fn read_exclusive_range(r: Reader) ReservedRange !Error {
+    let start: i32 = 0
+    let excl_end: i32 = 0
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        if num == 1 {
+            r.expect_wire_type(wt, WireType.varint) !>
+            start = r.read_int32() !>
+        } else if num == 2 {
+            r.expect_wire_type(wt, WireType.varint) !>
+            excl_end = r.read_int32() !>
+        } else {
+            r.skip_field(wt) !>
+        }
+    }
+    let incl_end = excl_end > start ? excl_end - 1 : start
+    return ReservedRange { start: start, end: incl_end }
+}
+
+fn read_field_descriptor_proto(r: Reader) (FieldDescriptor, i32, bool, String) !Error {
+    let f = FieldDescriptor { name: "", number: 0, type_name: "" }
+    let type_num: i32 = 0
+    let raw_type_name = ""
+    let oneof_idx: i32 = -1
+    let proto3_opt = false
+    let extendee = ""
+    let custom_json = ""
+
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        match num {
+            1 => { r.expect_wire_type(wt, WireType.len) !> ; f.name = r.read_string() !> }
+            2 => { r.expect_wire_type(wt, WireType.len) !> ; extendee = r.read_string() !> }
+            3 => { r.expect_wire_type(wt, WireType.varint) !> ; f.number = (r.read_int32() !>).to(u32) }
+            4 => {
+                r.expect_wire_type(wt, WireType.varint) !>
+                let lbl = r.read_enum() !>
+                if lbl == 1 : f.label = FieldLabel.optional
+                else if lbl == 2 : f.label = FieldLabel.required
+                else if lbl == 3 : f.label = FieldLabel.repeated
+            }
+            5 => { r.expect_wire_type(wt, WireType.varint) !> ; type_num = r.read_enum() !> }
+            6 => { r.expect_wire_type(wt, WireType.len) !> ; raw_type_name = r.read_string() !> }
+            7 => { r.expect_wire_type(wt, WireType.len) !> ; f.options.append(ProtoOption { name: "default", value: r.read_string() !> }) }
+            8 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                while true {
+                    let ot = (sr.next_tag() !>) ?? break
+                    let onum, owt = ot
+                    if onum == 2 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        f.options.append(ProtoOption { name: "packed", value: (sr.read_bool() !>) ? "true" : "false" })
+                    } else if onum == 3 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        f.options.append(ProtoOption { name: "deprecated", value: (sr.read_bool() !>) ? "true" : "false" })
+                    } else {
+                        sr.skip_field(owt) !>
+                    }
+                }
+            }
+            9 => { r.expect_wire_type(wt, WireType.varint) !> ; oneof_idx = r.read_int32() !> }
+            10 => { r.expect_wire_type(wt, WireType.len) !> ; custom_json = r.read_string() !> }
+            17 => { r.expect_wire_type(wt, WireType.varint) !> ; proto3_opt = r.read_bool() !> }
+            default => r.skip_field(wt) !>
+        }
+    }
+
+    let scalar = descriptor_type_num_to_scalar(type_num)
+    if scalar.bytes > 0 {
+        f.type_name = scalar
+    } else {
+        f.type_name = raw_type_name
+    }
+    if custom_json.bytes > 0 && custom_json != snake_to_camel(f.name) {
+        f.options.append(ProtoOption { name: "json_name", value: custom_json })
+    }
+    return (f, oneof_idx, proto3_opt, extendee)
+}
+
+fn read_enum_descriptor_proto(r: Reader) EnumDescriptor !Error {
+    let e = EnumDescriptor { name: "" }
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        match num {
+            1 => { r.expect_wire_type(wt, WireType.len) !> ; e.name = r.read_string() !> }
+            2 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let ev = EnumValueDescriptor { name: "", number: 0 }
+                while true {
+                    let vt = (sr.next_tag() !>) ?? break
+                    let vnum, vwt = vt
+                    if vnum == 1 {
+                        sr.expect_wire_type(vwt, WireType.len) !>
+                        ev.name = sr.read_string() !>
+                    } else if vnum == 2 {
+                        sr.expect_wire_type(vwt, WireType.varint) !>
+                        ev.number = sr.read_int32() !>
+                    } else if vnum == 3 {
+                        sr.expect_wire_type(vwt, WireType.len) !>
+                        let or = sr.read_submessage() !>
+                        while true {
+                            let ot = (or.next_tag() !>) ?? break
+                            let onum, owt = ot
+                            if onum == 1 {
+                                or.expect_wire_type(owt, WireType.varint) !>
+                                ev.options.append(ProtoOption { name: "deprecated", value: (or.read_bool() !>) ? "true" : "false" })
+                            } else {
+                                or.skip_field(owt) !>
+                            }
+                        }
+                    } else {
+                        sr.skip_field(vwt) !>
+                    }
+                }
+                e.values.append(ev)
+            }
+            3 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                while true {
+                    let ot = (sr.next_tag() !>) ?? break
+                    let onum, owt = ot
+                    if onum == 2 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        e.allow_alias = sr.read_bool() !>
+                        if e.allow_alias : e.options.append(ProtoOption { name: "allow_alias", value: "true" })
+                    } else if onum == 3 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        e.options.append(ProtoOption { name: "deprecated", value: (sr.read_bool() !>) ? "true" : "false" })
+                    } else {
+                        sr.skip_field(owt) !>
+                    }
+                }
+            }
+            4 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let start: i32 = 0
+                let end: i32 = 0
+                while true {
+                    let rt = (sr.next_tag() !>) ?? break
+                    let rnum, rwt = rt
+                    if rnum == 1 { sr.expect_wire_type(rwt, WireType.varint) !> ; start = sr.read_int32() !> }
+                    else if rnum == 2 { sr.expect_wire_type(rwt, WireType.varint) !> ; end = sr.read_int32() !> }
+                    else : sr.skip_field(rwt) !>
+                }
+                e.reserved_ranges.append(ReservedRange { start: start, end: end })
+            }
+            5 => { r.expect_wire_type(wt, WireType.len) !> ; e.reserved_names.append(r.read_string() !>) }
+            default => r.skip_field(wt) !>
+        }
+    }
+    return e
+}
+
+fn read_service_descriptor_proto(r: Reader) ServiceDescriptor !Error {
+    let svc = ServiceDescriptor { name: "" }
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let num, wt = tag
+        match num {
+            1 => { r.expect_wire_type(wt, WireType.len) !> ; svc.name = r.read_string() !> }
+            2 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                let rpc = RpcDescriptor { name: "", input_type: "", output_type: "" }
+                while true {
+                    let mt = (sr.next_tag() !>) ?? break
+                    let mnum, mwt = mt
+                    match mnum {
+                        1 => { sr.expect_wire_type(mwt, WireType.len) !> ; rpc.name = sr.read_string() !> }
+                        2 => { sr.expect_wire_type(mwt, WireType.len) !> ; rpc.input_type = sr.read_string() !> }
+                        3 => { sr.expect_wire_type(mwt, WireType.len) !> ; rpc.output_type = sr.read_string() !> }
+                        4 => {
+                            sr.expect_wire_type(mwt, WireType.len) !>
+                            let or = sr.read_submessage() !>
+                            while true {
+                                let ot = (or.next_tag() !>) ?? break
+                                let onum, owt = ot
+                                if onum == 33 {
+                                    or.expect_wire_type(owt, WireType.varint) !>
+                                    rpc.options.append(ProtoOption { name: "deprecated", value: (or.read_bool() !>) ? "true" : "false" })
+                                } else {
+                                    or.skip_field(owt) !>
+                                }
+                            }
+                        }
+                        5 => { sr.expect_wire_type(mwt, WireType.varint) !> ; rpc.client_streaming = sr.read_bool() !> }
+                        6 => { sr.expect_wire_type(mwt, WireType.varint) !> ; rpc.server_streaming = sr.read_bool() !> }
+                        default => sr.skip_field(mwt) !>
+                    }
+                }
+                svc.methods.append(rpc)
+            }
+            3 => {
+                r.expect_wire_type(wt, WireType.len) !>
+                let sr = r.read_submessage() !>
+                while true {
+                    let ot = (sr.next_tag() !>) ?? break
+                    let onum, owt = ot
+                    if onum == 33 {
+                        sr.expect_wire_type(owt, WireType.varint) !>
+                        svc.options.append(ProtoOption { name: "deprecated", value: (sr.read_bool() !>) ? "true" : "false" })
+                    } else {
+                        sr.skip_field(owt) !>
+                    }
+                }
+            }
+            default => r.skip_field(wt) !>
+        }
+    }
+    return svc
+}
+
+// --- Type & naming helpers ---
+
+fn group_extension_fields(items: Array[(String, FieldDescriptor)], out: Array[ExtendDescriptor]) {
+    let by_ext = Map[ExtendDescriptor]{}
+    each items as item {
+        let ext_name, f = item
+        let existing = by_ext.get(ext_name) ! null
+        if isset(existing) {
+            existing.fields.append(f)
+        } else {
+            let desc = ExtendDescriptor { extendee: ext_name }
+            desc.fields.append(f)
+            by_ext.set(ext_name, desc)
+            out.append(desc)
+        }
+    }
+}
+
+fn scalar_descriptor_type_num(type_name: String) i32 {
+    match type_name {
+        "double" => return 1
+        "float" => return 2
+        "int64" => return 3
+        "uint64" => return 4
+        "int32" => return 5
+        "fixed64" => return 6
+        "fixed32" => return 7
+        "bool" => return 8
+        "string" => return 9
+        "bytes" => return 12
+        "uint32" => return 13
+        "sfixed32" => return 15
+        "sfixed64" => return 16
+        "sint32" => return 17
+        "sint64" => return 18
+        default => return 0
+    }
+}
+
+fn descriptor_type_num_to_scalar(num: i32) String {
+    match num {
+        1 => return "double"
+        2 => return "float"
+        3 => return "int64"
+        4 => return "uint64"
+        5 => return "int32"
+        6 => return "fixed64"
+        7 => return "fixed32"
+        8 => return "bool"
+        9 => return "string"
+        12 => return "bytes"
+        13 => return "uint32"
+        15 => return "sfixed32"
+        16 => return "sfixed64"
+        17 => return "sint32"
+        18 => return "sint64"
+        default => return ""
+    }
+}
+
+fn is_descriptor_enum(type_name: String, file: FileDescriptor, reg: ?SchemaRegistry, scope: Array[String]) bool {
+    if isset(reg) {
+        if isset(reg.resolve_enum_full_name(type_name, file, scope)) : return true
+    }
+    return isset(file.resolve_enum_in_scope(type_name, scope))
+}
+
+fn resolve_full_type_for_descriptor(type_name: String, file: FileDescriptor, reg: ?SchemaRegistry, scope: Array[String], is_enum: bool) String {
+    if type_name.starts_with(".") : return type_name
+    if isset(reg) {
+        let full = is_enum
+            ? reg.resolve_enum_full_name(type_name, file, scope)
+            : reg.resolve_message_full_name(type_name, file, scope)
+        if isset(full) : return ".%{full}"
+    }
+    let pkg_prefix = file.package_name.bytes > 0 ? "%{file.package_name}." : ""
+    let depth = scope.length
+    while depth > 0 {
+        let prefix = join_scope_segments(scope, depth)
+        let candidate = "%{prefix}.%{type_name}"
+        if (is_enum && isset(file.find_enum(candidate))) || (!is_enum && isset(file.find_message(candidate))) {
+            return ".%{pkg_prefix}%{candidate}"
+        }
+        depth -= 1
+    }
+    if (is_enum && isset(file.find_enum(type_name))) || (!is_enum && isset(file.find_message(type_name))) {
+        return ".%{pkg_prefix}%{type_name}"
+    }
+    return ".%{type_name}"
+}
+
+fn build_full_name(pkg: String, scope: Array[String], leaf: String) String {
+    let sc = join_scope_segments(scope, scope.length)
+    if pkg.bytes > 0 && sc.bytes > 0 : return "%{pkg}.%{sc}.%{leaf}"
+    if pkg.bytes > 0 : return "%{pkg}.%{leaf}"
+    if sc.bytes > 0 : return "%{sc}.%{leaf}"
+    return leaf
+}
+
+fn map_entry_type_name(field_name: String) String {
+    let out = ByteBuffer.new(field_name.bytes + 6)
+    let upper = true
+    let i: uint = 0
+    while i < field_name.bytes {
+        let ch = field_name.get(i)
+        if ch == '_' {
+            upper = true
+        } else {
+            if upper && ch >= 'a' && ch <= 'z' : out.write_byte(ch - 32)
+            else : out.write_byte(ch)
+            upper = false
+        }
+        i += 1
+    }
+    out.write("Entry")
+    return out.into_string()
+}
+
+fn last_dot_segment(name: String) String {
+    let i = name.bytes
+    while i > 0 {
+        i -= 1
+        if name.get(i) == '.' : return name.range(i + 1, name.bytes)
+    }
+    return name
+}

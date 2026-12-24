@@ -6,6 +6,8 @@
     optional
     /// Repeated field (`repeated`).
     repeated
+    /// Required field (`required`, proto2 only).
+    required
 }
 
 /// A `.proto` option entry (`name = value`).
@@ -159,9 +161,24 @@
         return this.label == FieldLabel.optional
     }
 
+    /// Returns true if this field is marked `required` (proto2).
+    + get is_required: bool {
+        return this.label == FieldLabel.required
+    }
+
     /// Returns true if this field belongs to a `oneof`.
     + get is_oneof: bool {
         return this.oneof_name.bytes > 0
+    }
+
+    /// Returns the proto2 `[default = ...]` option value, or `null` if none was declared.
+    + get default_value: ?String {
+        return this.get_option("default")
+    }
+
+    /// Returns the canonical ProtoJSON field name (`[json_name = "..."]` if declared, otherwise `lowerCamelCase`).
+    + get json_name: String {
+        return this.get_option("json_name") ?? snake_to_camel(this.name)
     }
 
     /// Returns true if this field has `[deprecated = true]`.
@@ -172,10 +189,17 @@
 
     /// Returns true if this repeated field should be encoded packed (proto3 default for packable scalars unless `[packed = false]`).
     + get is_packed: bool {
+        return this.is_packed_for(true)
+    }
+
+    /// Returns true if this repeated field should be encoded packed under the given syntax
+    /// (proto3 packs packable scalars by default unless `[packed = false]`; proto2 unpacks by
+    /// default unless `[packed = true]`).
+    + fn is_packed_for(is_proto3: bool) bool {
         if !this.is_repeated : return false
         let opt = this.get_option("packed")
         if isset(opt) : return opt == "true"
-        return is_packable_scalar(this.type_name)
+        return is_proto3 && is_packable_scalar(this.type_name)
     }
 
     /// Looks up a field option by name, or returns `null`.
@@ -213,6 +237,8 @@
     + nested_enums: Array[EnumDescriptor] (.{})
     /// Nested `extend` blocks.
     + extensions: Array[ExtendDescriptor] (.{})
+    /// Declared proto2 `extensions` field-number ranges.
+    + extension_ranges: Array[ReservedRange] (.{})
     /// Message-level options.
     + options: Array[ProtoOption] (.{})
     /// Reserved field number ranges.
@@ -283,6 +309,9 @@
         let seen_names = Map[bool]{}
         let seen_nums = Array[u32]{}
         each this.fields as f {
+            if is_proto3 && f.is_required {
+                throw .syntax_error("Required fields are not allowed in proto3 on field '%{f.name}' in message '%{this.name}'", 0, 0, 0)
+            }
             if f.number == 0 || f.number > MAX_FIELD_NUMBER || (f.number >= 19000 && f.number <= 19999) {
                 throw .invalid_field_number("Invalid field number %{f.number} on field '%{f.name}' in message '%{this.name}'", 0, 0, 0)
             }
@@ -308,6 +337,14 @@
                     throw .invalid_field_number("Field number %{f.number} is reserved in message '%{this.name}'", 0, 0, 0)
                 }
             }
+        }
+
+        let seen_oneofs = Map[bool]{}
+        each this.oneofs as o {
+            if seen_oneofs.has(o.name) {
+                throw .syntax_error("Duplicate oneof name '%{o.name}' in message '%{this.name}'", 0, 0, 0)
+            }
+            seen_oneofs.set(o.name, true)
         }
 
         let seen_nested = Map[bool]{}
@@ -356,11 +393,32 @@
     + options: Array[ProtoOption] (.{})
     /// Leading documentation comment, if any.
     + doc: String ("")
+
+    /// Finds an RPC method by `name`, or returns `null`.
+    + fn method_by_name(name: String) ?RpcDescriptor {
+        each this.methods as m {
+            if m.name == name : return m
+        }
+        return null
+    }
+
+    /// Validates this service definition (checks for duplicate RPC method names).
+    + fn validate() !Error {
+        let seen = Map[bool]{}
+        each this.methods as m {
+            if seen.has(m.name) {
+                throw .syntax_error("Duplicate RPC method '%{m.name}' in service '%{this.name}'", 0, 0, 0)
+            }
+            seen.set(m.name, true)
+        }
+    }
 }
 
 /// Root AST representing a parsed `.proto` file.
 + class FileDescriptor {
-    /// Declared syntax version (e.g., `"proto3"`).
+    /// File name or import path, if known.
+    + name: String ("")
+    /// Declared syntax version (e.g., `"proto3"` or `"proto2"`).
     + syntax: String ("proto3")
     /// Declared `package` name, or empty string if omitted.
     + package_name: String ("")
@@ -378,6 +436,16 @@
     + extensions: Array[ExtendDescriptor] (.{})
     /// Leading file-level documentation comment, if any.
     + doc: String ("")
+
+    /// Returns true if this file declares `syntax = "proto2"`.
+    + get is_proto2: bool {
+        return this.syntax == "proto2"
+    }
+
+    /// Returns true if this file uses proto3 semantics (default when `syntax` is `"proto3"` or empty).
+    + get is_proto3: bool {
+        return this.syntax == "proto3" || this.syntax.bytes == 0
+    }
 
     /// Finds a message by unqualified, dotted nested, or package-qualified name.
     + fn find_message(name: String) ?MessageDescriptor {
@@ -463,6 +531,16 @@
         return null
     }
 
+    /// Encodes this file as a binary `google.protobuf.FileDescriptorProto` wire message.
+    + fn to_descriptor_proto_bytes(registry: ?SchemaRegistry (null)) String {
+        return encode_file_descriptor_proto(this, registry)
+    }
+
+    /// Decodes a binary `google.protobuf.FileDescriptorProto` wire message into a `FileDescriptor`.
+    + static fn from_descriptor_proto_bytes(data: local &[u8]) FileDescriptor !Error {
+        return decode_file_descriptor_proto(data) !>
+    }
+
     /// Validates all messages and enums in this file for duplicate names/numbers, reserved
     /// range/name collisions, invalid field numbers, and proto3 enum zero-value rules.
     + fn validate() !Error {
@@ -481,6 +559,14 @@
             }
             seen_top.set(m.name, true)
             m.validate(is_proto3) !>
+        }
+        let seen_svc = Map[bool]{}
+        each this.services as svc {
+            if seen_svc.has(svc.name) {
+                throw .syntax_error("Duplicate service '%{svc.name}'", 0, 0, 0)
+            }
+            seen_svc.set(svc.name, true)
+            svc.validate() !>
         }
     }
 }

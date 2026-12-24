@@ -28,7 +28,11 @@ Namespaces: [main](#main)
 // Discriminant for a dynamically typed protobuf field value.
 + enum DynamicKind { none, int32, int64, uint32, uint64, float32, float64, bool_val, string_val, bytes_val, enum_val, message_val, list_val, map_val }
 // Field cardinality / presence label in a `.proto` message.
-+ enum FieldLabel { none, optional, repeated }
++ enum FieldLabel { none, optional, repeated, required }
+// Well-Known Type `google.protobuf.NullValue`: singleton enum representing a JSON `null`.
++ enum NullValue : i32 { NULL_VALUE (0) }
+// Active variant kind of a `google.protobuf.Value`.
++ enum ValueKind { none, null_val, number_val, string_val, bool_val, struct_val, list_val }
 // Protocol Buffers wire types (proto3).
 + enum WireType : u8 { varint (0), fixed64 (1), len (2), fixed32 (5) }
 ```
@@ -36,8 +40,30 @@ Namespaces: [main](#main)
 ## Functions for 'main'
 
 ```js
+// Parses a proto3 JSON `NullValue` (`null`, `"NULL_VALUE"`, or `0`).
++ fn NullValue_from_json(val: Value) NullValue !Error
+// Converts a protobuf wire enum value into `NullValue`.
++ fn NullValue_from_proto(v: i32) NullValue
+// Converts `NullValue` to its canonical proto3 JSON name.
++ fn NullValue_to_json_name(v: NullValue) String
+// Converts `NullValue` to its canonical proto3 `json.Value` (`null` or `0` when `enums_as_ints` is true).
++ fn NullValue_to_json_value(v: NullValue, options: ?JsonOptions (null)) Value
+// Decodes a binary `google.protobuf.FileDescriptorSet` and registers all contained files in `registry`.
++ fn add_file_descriptor_set(registry: SchemaRegistry, data: local &[u8]) void !Error
 // Returns the encoded byte length of a tagged length-delimited field (`tag + length_varint + len`).
 + fn bytes_field_size(field: u32, len: uint) uint
+// Decodes a binary `google.protobuf.FileDescriptorProto` wire message into a `FileDescriptor`.
++ fn decode_file_descriptor_proto(data: local &[u8]) FileDescriptor !Error
+// Decodes a binary `google.protobuf.FileDescriptorSet` wire message into a new `SchemaRegistry`.
++ fn decode_file_descriptor_set(data: local &[u8], include_well_known: bool (true)) SchemaRegistry !Error
+// Decodes a canonical proto3 `json.Value` into a `DynamicMessage`.
++ fn dynamic_from_json_value(descriptor: MessageDescriptor, val: Value, file: ?FileDescriptor (null), options: ?JsonOptions (null), registry: ?SchemaRegistry (null)) DynamicMessage !Error
+// Converts a `DynamicMessage` into a canonical proto3 `json.Value`.
++ fn dynamic_to_json_value(msg: DynamicMessage, opts: JsonOptions) Value
+// Encodes `file` as a binary `google.protobuf.FileDescriptorProto` wire message.
++ fn encode_file_descriptor_proto(file: FileDescriptor, registry: ?SchemaRegistry (null)) String
+// Encodes all files in `registry` as a binary `google.protobuf.FileDescriptorSet` wire message.
++ fn encode_file_descriptor_set(registry: SchemaRegistry) String
 // Encodes `msg` into a caller-provided mutable byte slice `out` and returns the bytes written.
 + fn encode_in(msg: ProtoMessage, out: local mut &[u8]) uint !Error
 // Encodes `msg` and writes all wire bytes to `out`, returning the number of bytes written.
@@ -54,6 +80,8 @@ Namespaces: [main](#main)
 + fn f64_from_bits(bits: u64) f64
 // Reinterprets an IEEE-754 `f64` value as its raw 64-bit unsigned bit pattern.
 + fn f64_to_bits(v: f64) u64
+// Formats `msg` into Protocol Buffers TextFormat (`textproto`).
++ fn format_text(msg: DynamicMessage, options: ?TextFormatOptions (null)) String
 // Generates idiomatic Valk source code from a parsed `FileDescriptor`.
 + fn generate_valk(file: FileDescriptor, options: ?CodegenOptions (null)) String
 // Generates a single Valk source file from multiple `FileDescriptor`s sharing a `SchemaRegistry`.
@@ -108,10 +136,16 @@ Namespaces: [main](#main)
 + fn len_delimited_size(len: uint) uint
 // Encodes a field number and wire type into a protobuf tag varint value.
 + fn make_tag(field_number: u32, wire_type: WireType) u32
-// Parses a `.proto` (proto3) schema source string into a `FileDescriptor` AST.
+// Parses a `.proto` (proto2 or proto3) schema source string into a `FileDescriptor` AST.
 + fn parse_proto(source: String) FileDescriptor !Error
+// Parses Protocol Buffers TextFormat (`textproto`) into a `DynamicMessage`.
++ fn parse_text(descriptor: MessageDescriptor, text: String, file: ?FileDescriptor (null), options: ?TextFormatOptions (null), registry: ?SchemaRegistry (null)) DynamicMessage !Error
+// Parses raw preserved unknown-field wire bytes into structured `UnknownField` entries.
++ fn parse_unknown_fields(data: local &[u8]) Array[UnknownField] !Error
 // Reads a single varint-length-prefixed protobuf message frame from `input`.
 + fn read_delimited_from(input: Reader, max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES)) ?String !Error
+// Reads a single varint-length-prefixed protobuf message frame from `input` into `out` (clearing `out` first). Returns `false` on clean EOF before the first byte of the length prefix, or `true` when a frame was read into `out`.
++ fn read_delimited_into(input: Reader, out: ByteBuffer, max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES)) bool !Error
 // Returns the wire type for a built-in scalar `type_name`, or `null` if non-scalar.
 + fn scalar_wire_type(type_name: String) ?WireType
 // Returns the encoded varint byte length of a ZigZag `sint32` value.
@@ -136,6 +170,8 @@ Namespaces: [main](#main)
 + fn wire_type_from_u8(v: u8, offset: uint (0)) WireType !Error
 // Writes `msg` with a varint length prefix (protobuf delimited framing) to `out` and returns the total bytes written (length varint + payload).
 + fn write_delimited_into(msg: ProtoMessage, out: Writer) uint !io:IoError
+// Encodes structured `UnknownField` entries into `w`.
++ fn write_unknown_fields(w: Writer, fields: Array[UnknownField]) void
 // ZigZag-decodes an unsigned 32-bit integer into a signed 32-bit integer (`sint32`).
 + fn zigzag_decode32(v: u32) i32
 // ZigZag-decodes an unsigned 64-bit integer into a signed 64-bit integer (`sint64`).
@@ -156,6 +192,10 @@ Namespaces: [main](#main)
     // Serialized protobuf wire bytes of the packed message.
     + value: String
 
+    // Resets `type_url` and `value` to empty strings.
+    + fn clear() void
+    // Returns a copy of this `Any`.
+    + fn clone() Any
     // Decodes an `Any` from wire bytes.
     + static fn decode_proto(data: local &[u8]) Any !Error
     // Decodes an `Any` from `r`.
@@ -164,14 +204,24 @@ Namespaces: [main](#main)
     + static fn decode_proto_slice(data: &[u8]) Any !Error
     // Encodes this `Any` into `w`.
     + fn encode_proto(w: Writer) void
+    // Encodes this `Any` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` has identical `type_url` and `value`.
+    + fn equals(other: Any) bool
     // Decodes an `Any` from JSON text.
     + static fn from_json(text: String, options: ?JsonOptions (null)) Any !Error
     // Decodes an `Any` from a JSON object.
     + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Any !Error
+    // Returns true if this `Any`'s `type_name()` matches `full_type_name` (ignoring any leading `.`).
+    + fn is_type(full_type_name: String) bool
+    // Merges non-empty fields from `other` into this `Any`.
+    + fn merge_from(other: Any) void
     // Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) void !Error
     // Packs `msg` into an `Any` message with `type_url`.
     + static fn pack(type_url: String, msg: ProtoMessage) Any
+    // Packs `msg` into an `Any` message using the default `type.googleapis.com/<full_type_name>` URL.
+    + static fn pack_default(full_type_name: String, msg: ProtoMessage) Any
     // Returns the encoded protobuf wire size in bytes.
     + fn proto_size() uint
     // Serializes this `Any` into JSON text.
@@ -182,6 +232,56 @@ Namespaces: [main](#main)
     + fn to_proto_bytes() String
     // Returns the protobuf message type name after the last `'/'` in `type_url`.
     + fn type_name() String
+    // Unpacks this `Any`'s payload into a `DynamicMessage` by resolving `type_name()` in `registry`.
+    + fn unpack_dynamic(registry: SchemaRegistry) DynamicMessage !Error
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.BoolValue`: wrapper message for `bool`.
++ class BoolValue is ProtoMessage {
+    + value: bool
+
+    + fn clear() void
+    + fn clone() BoolValue
+    + static fn decode_proto(data: local &[u8]) BoolValue !Error
+    + static fn decode_proto_reader(r: Reader) BoolValue !Error
+    + static fn decode_proto_slice(data: &[u8]) BoolValue !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: BoolValue) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) BoolValue !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) BoolValue !Error
+    + fn merge_from(other: BoolValue) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.BytesValue`: wrapper message for `bytes`.
++ class BytesValue is ProtoMessage {
+    + value: String
+
+    + fn clear() void
+    + fn clone() BytesValue
+    + static fn decode_proto(data: local &[u8]) BytesValue !Error
+    + static fn decode_proto_reader(r: Reader) BytesValue !Error
+    + static fn decode_proto_slice(data: &[u8]) BytesValue !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: BytesValue) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) BytesValue !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) BytesValue !Error
+    + fn merge_from(other: BytesValue) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
 }
 ```
 
@@ -208,6 +308,30 @@ Namespaces: [main](#main)
 ```
 
 ```js
+// Well-Known Type `google.protobuf.DoubleValue`: wrapper message for `double`.
++ class DoubleValue is ProtoMessage {
+    + value: f64
+
+    + fn clear() void
+    + fn clone() DoubleValue
+    + static fn decode_proto(data: local &[u8]) DoubleValue !Error
+    + static fn decode_proto_reader(r: Reader) DoubleValue !Error
+    + static fn decode_proto_slice(data: &[u8]) DoubleValue !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: DoubleValue) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) DoubleValue !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) DoubleValue !Error
+    + fn merge_from(other: DoubleValue) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
+}
+```
+
+```js
 // Well-Known Type `google.protobuf.Duration`: signed fixed-length span of time.
 + class Duration is ProtoMessage {
     // Signed fractions of a second at nanosecond resolution (`-999_999_999 ..= 999_999_999`).
@@ -215,6 +339,12 @@ Namespaces: [main](#main)
     // Signed seconds of the span of time.
     + seconds: i64
 
+    // Resets this duration to zero.
+    + fn clear() void
+    // Returns a copy of this duration.
+    + fn clone() Duration
+    // Compares this duration with `other`, returning `-1`, `0`, or `1`.
+    + fn compare(other: Duration) i32
     // Decodes a `Duration` from protobuf wire bytes.
     + static fn decode_proto(data: local &[u8]) Duration !Error
     // Decodes a `Duration` from a `Reader`.
@@ -223,12 +353,24 @@ Namespaces: [main](#main)
     + static fn decode_proto_slice(data: &[u8]) Duration !Error
     // Encodes this duration into `w`.
     + fn encode_proto(w: Writer) void
+    // Encodes this duration directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` has equal `seconds` and `nanos`.
+    + fn equals(other: Duration) bool
     // Parses a proto3 JSON duration string (e.g., `"1.5s"`, `"-0.25s"`) into a `Duration`.
     + static fn from_duration_string(text: String) Duration !Error
     // Parses canonical proto3 JSON text into a `Duration`.
     + static fn from_json(text: String, options: ?JsonOptions (null)) Duration !Error
     // Parses a canonical proto3 JSON `json.Value` into a `Duration`.
     + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Duration !Error
+    // Creates a `Duration` from signed milliseconds.
+    + static fn from_millis(millis: i64) Duration
+    // Creates a `Duration` from whole seconds.
+    + static fn from_seconds(seconds: i64) Duration
+    // Returns true if this duration is within canonical proto3 bounds and `seconds`/`nanos` signs match.
+    + fn is_valid() bool
+    // Merges non-default fields from `other` into this duration.
+    + fn merge_from(other: Duration) void
     // Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) void !Error
     // Returns the encoded protobuf wire size in bytes.
@@ -239,6 +381,8 @@ Namespaces: [main](#main)
     + fn to_json(options: ?JsonOptions (null)) String
     // Converts this duration into its canonical proto3 JSON string value.
     + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Converts this `Duration` to signed milliseconds.
+    + fn to_millis() i64
     // Encodes this duration into protobuf wire bytes.
     + fn to_proto_bytes() String
 }
@@ -272,6 +416,10 @@ Namespaces: [main](#main)
 
     // Removes field `name` from this message.
     + fn clear(name: String) void
+    // Removes all fields and preserved unknown fields from this message.
+    + fn clear_all() void
+    // Returns a deep copy of this `DynamicMessage`.
+    + fn clone() DynamicMessage
     // Decodes protobuf wire bytes into a `DynamicMessage` described by `descriptor`.
     + static fn decode(descriptor: MessageDescriptor, data: local &[u8], file: ?FileDescriptor (null), registry: ?SchemaRegistry (null), preserve_unknown_fields: bool (false)) DynamicMessage !Error
     // Decodes a `DynamicMessage` from an existing `Reader` (preserving depth and DoS limits).
@@ -282,16 +430,28 @@ Namespaces: [main](#main)
     + fn encode() String
     // Implements `ProtoMessage.encode_proto`.
     + fn encode_proto(w: Writer) void
+    // Encodes this dynamic message directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` has the same schema and structurally equal fields and unknown bytes.
+    + fn equals(other: DynamicMessage) bool
     // Deserializes canonical proto3 JSON text into a `DynamicMessage`.
     + static fn from_json(descriptor: MessageDescriptor, json_text: String, file: ?FileDescriptor (null), options: ?JsonOptions (null), registry: ?SchemaRegistry (null)) DynamicMessage !Error
+    // Deserializes a `json.Value` into a `DynamicMessage`.
+    + static fn from_json_value(descriptor: MessageDescriptor, val: Value, file: ?FileDescriptor (null), options: ?JsonOptions (null), registry: ?SchemaRegistry (null)) DynamicMessage !Error
+    // Parses protobuf TextFormat (`textproto`) into a `DynamicMessage`.
+    + static fn from_text(descriptor: MessageDescriptor, text: String, file: ?FileDescriptor (null), options: ?TextFormatOptions (null), registry: ?SchemaRegistry (null)) DynamicMessage !Error
     // Returns the `DynamicValue` for field `name`, or `null` if unset.
     + fn get(name: String) ?DynamicValue
     // Gets a `bool` field or `false` if unset.
     + fn get_bool(name: String) bool
+    // Returns the parsed proto2 `[default = ...]` value for field `name`, or `null` if none was declared.
+    + fn get_default_value(name: String) ?DynamicValue
     // Gets a `double` field or `0.0` if unset.
     + fn get_double(name: String) f64
     // Gets an `enum` numeric value or `0` if unset.
     + fn get_enum(name: String) i32
+    // Returns the symbolic enum value name for field `name`, or `null` if unset or unknown.
+    + fn get_enum_name(name: String) ?String
     // Gets a `float` field or `0.0` if unset.
     + fn get_float(name: String) f32
     // Gets an `int32` field or `0` if unset.
@@ -312,10 +472,16 @@ Namespaces: [main](#main)
     + fn get_uint64(name: String) u64
     // Returns true if a field named `name` has been set on this message.
     + fn has(name: String) bool
+    // Returns true if this message uses proto3 semantics (default when `file` is unset or proto3).
+    + fn is_proto3() bool
+    // Merges fields from `other` into this message following standard protobuf merge semantics.
+    + fn merge_from(other: DynamicMessage) void !Error
     // Merges wire fields from `r` into this `DynamicMessage`.
     + fn merge_from_reader(r: Reader) void !Error
     // Creates an empty dynamic message for `descriptor`.
     + static fn new(descriptor: MessageDescriptor, file: ?FileDescriptor (null), registry: ?SchemaRegistry (null), preserve_unknown_fields: bool (false)) DynamicMessage
+    // Returns the exact encoded Protocol Buffers wire size in bytes.
+    + fn proto_size() uint
     // Sets field `name` to `value`, clearing sibling fields if `name` belongs to a `oneof`.
     + fn set(name: String, value: DynamicValue) void
     // Sets a `bool` field.
@@ -326,6 +492,8 @@ Namespaces: [main](#main)
     + fn set_double(name: String, v: f64) void
     // Sets an `enum` field by numeric value.
     + fn set_enum(name: String, v: i32) void
+    // Sets an `enum` field by its symbolic enum value name (e.g., `"STATUS_ACTIVE"`).
+    + fn set_enum_by_name(name: String, value_name: String) void !Error
     // Sets a `float` field.
     + fn set_float(name: String, v: f32) void
     // Sets an `int32` field.
@@ -346,8 +514,16 @@ Namespaces: [main](#main)
     + fn set_uint64(name: String, v: u64) void
     // Serializes this dynamic message into canonical proto3 JSON text.
     + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this dynamic message into a canonical proto3 `json.Value`.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
     // Implements `ProtoMessage.to_proto_bytes`.
     + fn to_proto_bytes() String
+    // Formats this dynamic message into protobuf TextFormat (`textproto`).
+    + fn to_text(options: ?TextFormatOptions (null)) String
+    // Validates this message recursively (verifies all proto2 `required` fields are set and, when `validate_utf8` is true, that all `string` fields contain valid RFC 3629 UTF-8).
+    + fn validate(validate_utf8: bool (false)) void !Error
+    // Returns the name of the currently set field inside `oneof_name`, or `null` if none is set.
+    + fn which_oneof(oneof_name: String) ?String
 }
 ```
 
@@ -368,6 +544,10 @@ Namespaces: [main](#main)
     + uint32_value: u32
     + uint64_value: u64
 
+    // Returns a deep copy of this `DynamicValue`.
+    + fn clone() DynamicValue
+    // Returns true if `other` is structurally equal to this `DynamicValue`.
+    + fn equals(other: DynamicValue) bool
     // Creates a `bool` dynamic value.
     + static fn from_bool(v: bool) DynamicValue
     // Creates a `bytes` dynamic value.
@@ -404,6 +584,10 @@ Namespaces: [main](#main)
 ```js
 // Well-Known Type `google.protobuf.Empty`: generic empty message.
 + class Empty is ProtoMessage {
+    // No-op clear for `Empty`.
+    + fn clear() void
+    // Returns a new `Empty`.
+    + fn clone() Empty
     // Decodes an `Empty` from wire bytes.
     + static fn decode_proto(data: local &[u8]) Empty !Error
     // Decodes an `Empty` from `r`.
@@ -412,10 +596,16 @@ Namespaces: [main](#main)
     + static fn decode_proto_slice(data: &[u8]) Empty !Error
     // Encodes nothing (empty message).
     + fn encode_proto(w: Writer) void
+    // Encodes nothing into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Always returns `true`.
+    + fn equals(other: Empty) bool
     // Parses JSON text into an `Empty`.
     + static fn from_json(text: String, options: ?JsonOptions (null)) Empty !Error
     // Parses a JSON object into an `Empty`.
     + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Empty !Error
+    // No-op merge for `Empty`.
+    + fn merge_from(other: Empty) void
     // Skips any unknown wire fields from `r`.
     + fn merge_proto_reader(r: Reader) void !Error
     // Returns `0`.
@@ -532,6 +722,8 @@ Namespaces: [main](#main)
     // Protobuf type name (scalar, enum, message, or `"map<K, V>"`).
     + type_name: String
 
+    // Returns the proto2 `[default = ...]` option value, or `null` if none was declared.
+    + get default_value: ?String
     // Looks up a field option by name, or returns `null`.
     + fn get_option(name: String) ?String
     // Returns true if this field has `[deprecated = true]`.
@@ -542,8 +734,14 @@ Namespaces: [main](#main)
     + get is_optional: bool
     // Returns true if this repeated field should be encoded packed (proto3 default for packable scalars unless `[packed = false]`).
     + get is_packed: bool
+    // Returns true if this repeated field should be encoded packed under the given syntax (proto3 packs packable scalars by default unless `[packed = false]`; proto2 unpacks by default unless `[packed = true]`).
+    + fn is_packed_for(is_proto3: bool) bool
     // Returns true if this field is `repeated` (and not a map).
     + get is_repeated: bool
+    // Returns true if this field is marked `required` (proto2).
+    + get is_required: bool
+    // Returns the canonical ProtoJSON field name (`[json_name = "..."]` if declared, otherwise `lowerCamelCase`).
+    + get json_name: String
 }
 ```
 
@@ -553,6 +751,14 @@ Namespaces: [main](#main)
     // Field mask paths (e.g., `"user.display_name"`).
     + paths: Array[String]
 
+    // Copies only the fields selected by this `FieldMask` from `src` into `dst`.
+    + fn apply_to(src: DynamicMessage, dst: DynamicMessage) void
+    // Clears all paths from this `FieldMask`.
+    + fn clear() void
+    // Returns a copy of this `FieldMask`.
+    + fn clone() FieldMask
+    // Returns true if `path` is present in `this.paths` (or covered by a parent prefix path).
+    + fn contains(path: String) bool
     // Decodes a `FieldMask` from wire bytes.
     + static fn decode_proto(data: local &[u8]) FieldMask !Error
     // Decodes a `FieldMask` from `r`.
@@ -561,12 +767,24 @@ Namespaces: [main](#main)
     + static fn decode_proto_slice(data: &[u8]) FieldMask !Error
     // Encodes this `FieldMask` into `w`.
     + fn encode_proto(w: Writer) void
+    // Encodes this `FieldMask` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` has the exact same `paths` in order.
+    + fn equals(other: FieldMask) bool
     // Decodes canonical proto3 JSON text into a `FieldMask`.
     + static fn from_json(text: String, options: ?JsonOptions (null)) FieldMask !Error
     // Decodes a canonical proto3 comma-separated JSON string into a `FieldMask`.
     + static fn from_json_value(val: Value, options: ?JsonOptions (null)) FieldMask !Error
+    // Creates a `FieldMask` from `paths`.
+    + static fn from_paths(paths: Array[String]) FieldMask
+    // Validates that every path in this `FieldMask` resolves to a valid field in `desc`.
+    + fn is_valid(desc: MessageDescriptor, file: ?FileDescriptor (null), registry: ?SchemaRegistry (null)) bool
+    // Appends all paths from `other` into this `FieldMask`.
+    + fn merge_from(other: FieldMask) void
     // Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) void !Error
+    // Returns a deduplicated `FieldMask` with redundant child paths removed (when a parent path is present).
+    + fn normalize() FieldMask
     // Returns the encoded protobuf wire size in bytes.
     + fn proto_size() uint
     // Serializes this `FieldMask` into canonical proto3 JSON text.
@@ -591,13 +809,15 @@ Namespaces: [main](#main)
     + imports: Array[ImportDescriptor]
     // Top-level `message` definitions.
     + messages: Array[MessageDescriptor]
+    // File name or import path, if known.
+    + name: String
     // File-level `option` declarations.
     + options: Array[ProtoOption]
     // Declared `package` name, or empty string if omitted.
     + package_name: String
     // Top-level `service` definitions.
     + services: Array[ServiceDescriptor]
-    // Declared syntax version (e.g., `"proto3"`).
+    // Declared syntax version (e.g., `"proto3"` or `"proto2"`).
     + syntax: String
 
     // Finds an enum by unqualified, dotted nested, or package-qualified name.
@@ -606,14 +826,46 @@ Namespaces: [main](#main)
     + fn find_message(name: String) ?MessageDescriptor
     // Returns the enclosing message scope path (e.g., `["Outer", "Inner"]`) for `target`, or `null` if `target` does not belong to this file.
     + fn find_message_scope(target: MessageDescriptor) ?Array[String]
+    // Decodes a binary `google.protobuf.FileDescriptorProto` wire message into a `FileDescriptor`.
+    + static fn from_descriptor_proto_bytes(data: local &[u8]) FileDescriptor !Error
     // Looks up a file-level option by name, or returns `null`.
     + fn get_option(name: String) ?String
+    // Returns true if this file declares `syntax = "proto2"`.
+    + get is_proto2: bool
+    // Returns true if this file uses proto3 semantics (default when `syntax` is `"proto3"` or empty).
+    + get is_proto3: bool
     // Resolves an enum type name starting from an enclosing message `scope` (innermost outward), following protobuf lexical scoping rules.
     + fn resolve_enum_in_scope(name: String, scope: Array[String]) ?EnumDescriptor
     // Resolves a message type name starting from an enclosing message `scope` (innermost outward), following protobuf lexical scoping rules.
     + fn resolve_message_in_scope(name: String, scope: Array[String]) ?MessageDescriptor
+    // Encodes this file as a binary `google.protobuf.FileDescriptorProto` wire message.
+    + fn to_descriptor_proto_bytes(registry: ?SchemaRegistry (null)) String
     // Validates all messages and enums in this file for duplicate names/numbers, reserved range/name collisions, invalid field numbers, and proto3 enum zero-value rules.
     + fn validate() void !Error
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.FloatValue`: wrapper message for `float`.
++ class FloatValue is ProtoMessage {
+    + value: f32
+
+    + fn clear() void
+    + fn clone() FloatValue
+    + static fn decode_proto(data: local &[u8]) FloatValue !Error
+    + static fn decode_proto_reader(r: Reader) FloatValue !Error
+    + static fn decode_proto_slice(data: &[u8]) FloatValue !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: FloatValue) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) FloatValue !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) FloatValue !Error
+    + fn merge_from(other: FloatValue) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
 }
 ```
 
@@ -626,6 +878,54 @@ Namespaces: [main](#main)
     + is_weak: bool
     // Imported `.proto` path.
     + path: String
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.Int32Value`: wrapper message for `int32`.
++ class Int32Value is ProtoMessage {
+    + value: i32
+
+    + fn clear() void
+    + fn clone() Int32Value
+    + static fn decode_proto(data: local &[u8]) Int32Value !Error
+    + static fn decode_proto_reader(r: Reader) Int32Value !Error
+    + static fn decode_proto_slice(data: &[u8]) Int32Value !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: Int32Value) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Int32Value !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Int32Value !Error
+    + fn merge_from(other: Int32Value) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.Int64Value`: wrapper message for `int64`.
++ class Int64Value is ProtoMessage {
+    + value: i64
+
+    + fn clear() void
+    + fn clone() Int64Value
+    + static fn decode_proto(data: local &[u8]) Int64Value !Error
+    + static fn decode_proto_reader(r: Reader) Int64Value !Error
+    + static fn decode_proto_slice(data: &[u8]) Int64Value !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: Int64Value) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Int64Value !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Int64Value !Error
+    + fn merge_from(other: Int64Value) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
 }
 ```
 
@@ -646,10 +946,57 @@ Namespaces: [main](#main)
 ```
 
 ```js
+// Well-Known Type `google.protobuf.ListValue`: ordered list of dynamically typed `Value`s.
++ class ListValue is ProtoMessage {
+    // Repeated list of dynamically typed values.
+    + values: Array[Value]
+
+    // Appends `v` to `values`.
+    + fn append(v: Value) void
+    // Clears all elements from `values`.
+    + fn clear() void
+    // Returns a deep copy of this `ListValue`.
+    + fn clone() ListValue
+    // Decodes a `ListValue` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) ListValue !Error
+    // Decodes a `ListValue` from `r`.
+    + static fn decode_proto_reader(r: Reader) ListValue !Error
+    // Decodes a `ListValue` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) ListValue !Error
+    // Encodes this `ListValue` into `w`.
+    + fn encode_proto(w: Writer) void
+    // Encodes this `ListValue` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` has equal elements in the same order.
+    + fn equals(other: ListValue) bool
+    // Decodes canonical proto3 JSON text into a `ListValue`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) ListValue !Error
+    // Decodes a JSON array into a `ListValue`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) ListValue !Error
+    // Returns the number of elements in `values`.
+    + get length: uint
+    // Appends cloned elements from `other` into this `ListValue`.
+    + fn merge_from(other: ListValue) void
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Serializes this `ListValue` as canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this `ListValue` into a canonical proto3 JSON array.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this `ListValue` into protobuf wire bytes.
+    + fn to_proto_bytes() String
+}
+```
+
+```js
 // A parsed `.proto` `message` definition.
 + class MessageDescriptor {
     // Leading documentation comment, if any.
     + doc: String
+    // Declared proto2 `extensions` field-number ranges.
+    + extension_ranges: Array[ReservedRange]
     // Nested `extend` blocks.
     + extensions: Array[ExtendDescriptor]
     // All fields declared in this message (including `oneof` member fields).
@@ -858,6 +1205,8 @@ Namespaces: [main](#main)
     + get remaining: uint
     // Rebinds this reader to a new heap-backed slice `data` and resets offset, depth, and element count while preserving configured limits and `validate_utf8`.
     + fn reset(data: &[u8]) void
+    // Rebinds this reader to any byte slice (including stack-local slices) and resets offset, depth, and element count while preserving configured limits and `validate_utf8`.
+    + fn reset_bytes(data: local &[u8]) void
     // Skips an unknown field's value according to its `wire_type`.
     + fn skip_field(wire_type: WireType) void !Error
 }
@@ -903,7 +1252,9 @@ Namespaces: [main](#main)
     // Automatically resolve built-in `google/protobuf/*.proto` Well-Known Types when imported.
     + include_well_known: bool
 
-    // Registers a parsed `FileDescriptor` under `path` and indexes all of its messages and enums.
+    // Decodes a binary `google.protobuf.FileDescriptorSet` and registers all files in this registry.
+    + fn add_descriptor_set_bytes(data: local &[u8]) void !Error
+    // Registers a parsed `FileDescriptor` under `path` and indexes all of its messages, enums, and services.
     + fn add_file(path: String, file: FileDescriptor) void
     // Parses `.proto` `source`, registers it under `path`, and returns the `FileDescriptor`.
     + fn add_source(path: String, source: String) FileDescriptor !Error
@@ -913,6 +1264,10 @@ Namespaces: [main](#main)
     + fn find_enum(full_name: String) ?EnumDescriptor
     // Looks up a message by fully-qualified protobuf name (with or without leading `.`).
     + fn find_message(full_name: String) ?MessageDescriptor
+    // Looks up a service by fully-qualified protobuf name (with or without leading `.`).
+    + fn find_service(full_name: String) ?ServiceDescriptor
+    // Decodes a binary `google.protobuf.FileDescriptorSet` into a new `SchemaRegistry`.
+    + static fn from_descriptor_set_bytes(data: local &[u8], include_well_known: bool (true)) SchemaRegistry !Error
     // Returns a previously registered `FileDescriptor` by `path`, or `null`.
     + fn get_file(path: String) ?FileDescriptor
     // Loads a `.proto` file from disk, resolving all `import` statements across `include_paths` and built-in Well-Known Types.
@@ -927,6 +1282,8 @@ Namespaces: [main](#main)
     + fn resolve_message(type_name: String, from_file: ?FileDescriptor (null), scope: ?Array[String] (null)) ?MessageDescriptor
     // Resolves a message type name to its canonical fully-qualified protobuf name (no leading `.`).
     + fn resolve_message_full_name(type_name: String, from_file: ?FileDescriptor (null), scope: ?Array[String] (null)) ?String
+    // Encodes all files registered in this registry into a binary `google.protobuf.FileDescriptorSet`.
+    + fn to_descriptor_set_bytes() String
     // Validates all registered files and verifies that every referenced field and map value type resolves to a known scalar, enum, or message type.
     + fn validate_all() void !Error
 }
@@ -943,6 +1300,98 @@ Namespaces: [main](#main)
     + name: String
     // Service-level options.
     + options: Array[ProtoOption]
+
+    // Finds an RPC method by `name`, or returns `null`.
+    + fn method_by_name(name: String) ?RpcDescriptor
+    // Validates this service definition (checks for duplicate RPC method names).
+    + fn validate() void !Error
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.StringValue`: wrapper message for `string`.
++ class StringValue is ProtoMessage {
+    + value: String
+
+    + fn clear() void
+    + fn clone() StringValue
+    + static fn decode_proto(data: local &[u8]) StringValue !Error
+    + static fn decode_proto_reader(r: Reader) StringValue !Error
+    + static fn decode_proto_slice(data: &[u8]) StringValue !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: StringValue) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) StringValue !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) StringValue !Error
+    + fn merge_from(other: StringValue) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.Struct`: structured key-value JSON-like object.
++ class Struct is ProtoMessage {
+    // Unordered map of dynamically typed values.
+    + fields: Map[Value]
+
+    // Removes all entries from `fields`.
+    + fn clear() void
+    // Returns a deep copy of this `Struct`.
+    + fn clone() Struct
+    // Decodes a `Struct` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Struct !Error
+    // Decodes a `Struct` from `r`.
+    + static fn decode_proto_reader(r: Reader) Struct !Error
+    // Decodes a `Struct` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Struct !Error
+    // Encodes this `Struct` into `w`.
+    + fn encode_proto(w: Writer) void
+    // Encodes this `Struct` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` has identical keys and equal `Value`s.
+    + fn equals(other: Struct) bool
+    // Decodes canonical proto3 JSON text into a `Struct`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Struct !Error
+    // Decodes a JSON object into a `Struct`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Struct !Error
+    // Returns the `Value` for `name`, or `null`.
+    + fn get(name: String) ?Value
+    // Returns true if `name` exists in `fields`.
+    + fn has(name: String) bool
+    // Merges entries from `other` into this `Struct`.
+    + fn merge_from(other: Struct) void
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Removes `name` from `fields`.
+    + fn remove(name: String) void
+    // Sets key `name` to `val`.
+    + fn set(name: String, val: Value) void
+    // Serializes this `Struct` as canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this `Struct` into a canonical proto3 JSON object.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this `Struct` into protobuf wire bytes.
+    + fn to_proto_bytes() String
+}
+```
+
+```js
+// Configuration options for Protocol Buffers TextFormat (`textproto`) encoding and decoding.
++ class TextFormatOptions {
+    // Emit preserved unknown fields by numeric tag when formatting.
+    + emit_unknown_fields: bool
+    // Ignore unknown field names when parsing TextFormat.
+    + ignore_unknown_fields: bool
+    // Indentation string per nesting level when `pretty` is true.
+    + indent: String
+    // Format output across multiple lines with indentation.
+    + pretty: bool
 }
 ```
 
@@ -954,20 +1403,42 @@ Namespaces: [main](#main)
     // Seconds of UTC time since Unix epoch `1970-01-01T00:00:00Z`.
     + seconds: i64
 
+    // Returns a new `Timestamp` offset by `d`.
+    + fn add_duration(d: Duration) Timestamp
+    // Resets this timestamp to the Unix epoch (`0`, `0`).
+    + fn clear() void
+    // Returns a copy of this timestamp.
+    + fn clone() Timestamp
+    // Compares this timestamp with `other`, returning `-1`, `0`, or `1`.
+    + fn compare(other: Timestamp) i32
     // Decodes a `Timestamp` from protobuf wire bytes.
     + static fn decode_proto(data: local &[u8]) Timestamp !Error
     // Decodes a `Timestamp` from a `Reader`.
     + static fn decode_proto_reader(r: Reader) Timestamp !Error
     // Decodes a `Timestamp` from a heap-backed byte slice without copying.
     + static fn decode_proto_slice(data: &[u8]) Timestamp !Error
+    // Returns the signed `Duration` `this - other`.
+    + fn diff(other: Timestamp) Duration
     // Encodes this timestamp into `w`.
     + fn encode_proto(w: Writer) void
+    // Encodes this timestamp directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` represents the exact same instant.
+    + fn equals(other: Timestamp) bool
     // Parses canonical proto3 JSON text into a `Timestamp`.
     + static fn from_json(text: String, options: ?JsonOptions (null)) Timestamp !Error
     // Parses a canonical proto3 JSON `json.Value` (RFC 3339 string) into a `Timestamp`.
     + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Timestamp !Error
+    // Creates a `Timestamp` from Unix epoch milliseconds.
+    + static fn from_millis(millis: i64) Timestamp
+    // Creates a `Timestamp` from Unix epoch nanoseconds.
+    + static fn from_nanos(nanos: i64) Timestamp
     // Parses an RFC 3339 timestamp string into a `Timestamp`.
     + static fn from_rfc3339(text: String) Timestamp !Error
+    // Returns true if `seconds` is within `0001-01-01T00:00:00Z ..= 9999-12-31T23:59:59Z` and `nanos` is within `0 ..= 999_999_999`.
+    + fn is_valid() bool
+    // Merges non-default fields from `other` into this timestamp.
+    + fn merge_from(other: Timestamp) void
     // Merges protobuf wire fields from `r`.
     + fn merge_proto_reader(r: Reader) void !Error
     // Returns the encoded protobuf wire size in bytes.
@@ -976,10 +1447,143 @@ Namespaces: [main](#main)
     + fn to_json(options: ?JsonOptions (null)) String
     // Converts this timestamp into its canonical proto3 JSON RFC 3339 string value.
     + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Converts this `Timestamp` to Unix epoch milliseconds (truncating sub-millisecond nanos).
+    + fn to_millis() i64
+    // Converts this `Timestamp` to Unix epoch nanoseconds.
+    + fn to_nanos() i64
     // Encodes this timestamp into protobuf wire bytes.
     + fn to_proto_bytes() String
     // Formats this timestamp as a canonical proto3 RFC 3339 UTC string (e.g., `"2026-01-01T00:00:00Z"`).
     + fn to_rfc3339() String
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.UInt32Value`: wrapper message for `uint32`.
++ class UInt32Value is ProtoMessage {
+    + value: u32
+
+    + fn clear() void
+    + fn clone() UInt32Value
+    + static fn decode_proto(data: local &[u8]) UInt32Value !Error
+    + static fn decode_proto_reader(r: Reader) UInt32Value !Error
+    + static fn decode_proto_slice(data: &[u8]) UInt32Value !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: UInt32Value) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) UInt32Value !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) UInt32Value !Error
+    + fn merge_from(other: UInt32Value) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.UInt64Value`: wrapper message for `uint64`.
++ class UInt64Value is ProtoMessage {
+    + value: u64
+
+    + fn clear() void
+    + fn clone() UInt64Value
+    + static fn decode_proto(data: local &[u8]) UInt64Value !Error
+    + static fn decode_proto_reader(r: Reader) UInt64Value !Error
+    + static fn decode_proto_slice(data: &[u8]) UInt64Value !Error
+    + fn encode_proto(w: Writer) void
+    + fn encode_to(buf: ByteBuffer) void
+    + fn equals(other: UInt64Value) bool
+    + static fn from_json(text: String, options: ?JsonOptions (null)) UInt64Value !Error
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) UInt64Value !Error
+    + fn merge_from(other: UInt64Value) void
+    + fn merge_proto_reader(r: Reader) void !Error
+    + fn proto_size() uint
+    + fn to_json(options: ?JsonOptions (null)) String
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    + fn to_proto_bytes() String
+}
+```
+
+```js
+// A parsed unknown wire field entry preserved during decoding.
++ class UnknownField {
+    // Decoded payload bytes when `wire_type == WireType.len`.
+    + bytes_value: String
+    // Field tag number.
+    + field_number: u32
+    // Decoded value when `wire_type == WireType.fixed32`.
+    + fixed32_value: u32
+    // Decoded value when `wire_type == WireType.fixed64`.
+    + fixed64_value: u64
+    // Decoded value when `wire_type == WireType.varint`.
+    + varint_value: u64
+    // Wire type of the unknown field.
+    + wire_type: WireType
+}
+```
+
+```js
+// Well-Known Type `google.protobuf.Value`: dynamically typed JSON-like value.
++ class Value is ProtoMessage {
+    // Boolean value when `kind == ValueKind.bool_val`.
+    + bool_value: bool
+    // Active variant kind.
+    + kind: ValueKind
+    // List value when `kind == ValueKind.list_val`.
+    + list_value: ?ListValue
+    // Numeric value when `kind == ValueKind.number_val`.
+    + number_value: f64
+    // String value when `kind == ValueKind.string_val`.
+    + string_value: String
+    // Object value when `kind == ValueKind.struct_val`.
+    + struct_value: ?Struct
+
+    // Resets this `Value` to empty (`ValueKind.none`).
+    + fn clear() void
+    // Returns a deep copy of this `Value`.
+    + fn clone() Value
+    // Decodes a `Value` from wire bytes.
+    + static fn decode_proto(data: local &[u8]) Value !Error
+    // Decodes a `Value` from `r`.
+    + static fn decode_proto_reader(r: Reader) Value !Error
+    // Decodes a `Value` from a heap-backed byte slice.
+    + static fn decode_proto_slice(data: &[u8]) Value !Error
+    // Encodes this `Value` into `w`.
+    + fn encode_proto(w: Writer) void
+    // Encodes this `Value` directly into `buf`.
+    + fn encode_to(buf: ByteBuffer) void
+    // Returns true if `other` is structurally equal to this `Value`.
+    + fn equals(other: Value) bool
+    // Creates a boolean `Value`.
+    + static fn from_bool(v: bool) Value
+    // Decodes canonical proto3 JSON text into a `Value`.
+    + static fn from_json(text: String, options: ?JsonOptions (null)) Value !Error
+    // Decodes a canonical proto3 `json.Value` into a `Value`.
+    + static fn from_json_value(val: Value, options: ?JsonOptions (null)) Value !Error
+    // Creates a `ListValue` array `Value`.
+    + static fn from_list(v: ListValue) Value
+    // Creates a numeric `Value`.
+    + static fn from_number(v: f64) Value
+    // Creates a string `Value`.
+    + static fn from_string(v: String) Value
+    // Creates a `Struct` object `Value`.
+    + static fn from_struct(v: Struct) Value
+    // Merges `other` into this `Value`.
+    + fn merge_from(other: Value) void
+    // Merges protobuf wire fields from `r`.
+    + fn merge_proto_reader(r: Reader) void !Error
+    // Creates a JSON `null` `Value`.
+    + static fn null_value() Value
+    // Returns the encoded protobuf wire size in bytes.
+    + fn proto_size() uint
+    // Serializes this `Value` as canonical proto3 JSON text.
+    + fn to_json(options: ?JsonOptions (null)) String
+    // Converts this `Value` to its canonical proto3 `json.Value`.
+    + fn to_json_value(options: ?JsonOptions (null)) Value
+    // Encodes this `Value` into protobuf wire bytes.
+    + fn to_proto_bytes() String
 }
 ```
 
@@ -997,6 +1601,8 @@ Namespaces: [main](#main)
     + fn begin_len_delimited(field: u32) uint
     // Copies all currently buffered bytes into `out` and returns the byte count copied.
     + fn copy_to(out: local mut &[u8]) uint !Error
+    // Encodes a top-level `ProtoMessage` directly into this writer without length framing.
+    + fn encode_message(msg: ProtoMessage) void
     // Finalizes a length-prefixed payload started by `begin_delimited(mark)`.
     + fn end_delimited(len_pos: uint) void
     // Finalizes a length-delimited field started by `begin_len_delimited(field)`.
@@ -1103,6 +1709,8 @@ Namespaces: [main](#main)
     + fn write_raw_double(v: f64) void
     // Writes a raw `enum` value as a sign-extended varint.
     + fn write_raw_enum(v: i32) void
+    // Writes a tagged raw field payload (matching `Reader.read_raw_field`).
+    + fn write_raw_field(field: u32, wire_type: WireType, raw_payload: local &[u8]) void
     // Writes a raw little-endian 32-bit unsigned integer.
     + fn write_raw_fixed32(v: u32) void
     // Writes a raw little-endian 64-bit unsigned integer.

@@ -160,6 +160,12 @@ class ValkCodegen {
     fn index_enum_global(e: EnumDescriptor, proto_prefix: String, valk_prefix: String, is_external: bool) {
         let full_path = proto_prefix.bytes > 0 ? "%{proto_prefix}.%{e.name}" : e.name
         let valk_name = valk_prefix.bytes > 0 ? "%{valk_prefix}_%{e.name}" : escape_valk_ident(e.name)
+        if is_external {
+            let wkt = this.builtin_wkt_enum_type(full_path)
+            if isset(wkt) {
+                valk_name = wkt
+            }
+        }
         if !is_external || !this.full_enum_names.has(full_path) {
             this.full_enum_names.set(full_path, valk_name)
         }
@@ -194,8 +200,32 @@ class ValkCodegen {
             "google.protobuf.Empty" => return "%{pb}.Empty"
             "google.protobuf.Any" => return "%{pb}.Any"
             "google.protobuf.FieldMask" => return "%{pb}.FieldMask"
+            "google.protobuf.Struct" => return "%{pb}.Struct"
+            "google.protobuf.Value" => return "%{pb}.Value"
+            "google.protobuf.ListValue" => return "%{pb}.ListValue"
+            "google.protobuf.DoubleValue" => return "%{pb}.DoubleValue"
+            "google.protobuf.FloatValue" => return "%{pb}.FloatValue"
+            "google.protobuf.Int64Value" => return "%{pb}.Int64Value"
+            "google.protobuf.UInt64Value" => return "%{pb}.UInt64Value"
+            "google.protobuf.Int32Value" => return "%{pb}.Int32Value"
+            "google.protobuf.UInt32Value" => return "%{pb}.UInt32Value"
+            "google.protobuf.BoolValue" => return "%{pb}.BoolValue"
+            "google.protobuf.StringValue" => return "%{pb}.StringValue"
+            "google.protobuf.BytesValue" => return "%{pb}.BytesValue"
             default => return null
         }
+    }
+
+    fn builtin_wkt_enum_type(full_path: String) ?String {
+        let pb = this.pb()
+        if full_path == "google.protobuf.NullValue" : return "%{pb}.NullValue"
+        return null
+    }
+
+    fn is_field_packed(f: FieldDescriptor) bool {
+        let opt = f.get_option("packed")
+        if isset(opt) : return opt == "true"
+        return this.cur_file.is_proto3
     }
 
     fn record_enum_meta(valk_name: String, e: EnumDescriptor) {
@@ -277,6 +307,11 @@ class ValkCodegen {
         // 4. Built-in Well-Known Type runtime fallback
         let wkt = this.builtin_wkt_valk_type(stripped)
         if isset(wkt) : return (wkt, false)
+        let wkt_enum = this.builtin_wkt_enum_type(stripped)
+        if isset(wkt_enum) {
+            if !this.enum_defaults.has(wkt_enum) : this.enum_defaults.set(wkt_enum, "NULL_VALUE")
+            return (wkt_enum, true)
+        }
 
         // 5. Fallback for external/imported types: convert dotted path to underscore name
         return (norm.replace(".", "_"), false)
@@ -662,6 +697,14 @@ class ValkCodegen {
         this.line("    }")
         this.line()
 
+        // encode_to
+        this.line("    /// Encodes this message directly into `buf` without intermediate allocation.")
+        this.line("    %{pub_p}fn encode_to(buf: ByteBuffer) {")
+        this.line("        let w = %{pb}.Writer.to_buffer(buf)")
+        this.line("        this.encode_proto(w)")
+        this.line("    }")
+        this.line()
+
         // to_proto_bytes
         this.line("    /// Encodes this message into Protocol Buffers wire bytes.")
         this.line("    %{pub_p}fn to_proto_bytes() String {")
@@ -672,6 +715,9 @@ class ValkCodegen {
         this.line("        return w.into_bytes()")
         this.line("    }")
         this.line()
+
+        // merge_from / clear / clone / equals
+        this.emit_lifecycle_methods(m, scope)
 
         // merge_proto_reader
         this.line("    /// Merges protobuf wire fields from `r` into this message.")
@@ -784,8 +830,7 @@ class ValkCodegen {
 
         if f.is_repeated {
             if is_packable_scalar(f.type_name) {
-                let opt = f.get_option("packed")
-                if isset(opt) && opt == "false" {
+                if !this.is_field_packed(f) {
                     let esz = this.scalar_size_expr(f.type_name, "item")
                     this.line("        each this.%{fname} as item : size += %{ts} + %{esz}")
                 } else {
@@ -815,8 +860,7 @@ class ValkCodegen {
             } else {
                 let _, is_enum = this.resolve_proto_type(f.type_name, scope)
                 if is_enum {
-                    let opt = f.get_option("packed")
-                    if isset(opt) && opt == "false" {
+                    if !this.is_field_packed(f) {
                         this.line("        each this.%{fname} as item : size += %{ts} + %{pb}.enum_size(item.to(i32))")
                     } else {
                         this.line("        if this.%{fname}.length > 0 {")
@@ -849,15 +893,23 @@ class ValkCodegen {
             return
         }
 
-        // Singular implicit-presence field
+        // Singular implicit-presence or proto2 required field
         if is_scalar_type(f.type_name) {
-            let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
             let esz = this.scalar_size_expr(f.type_name, "this.%{fname}")
-            this.line("        if %{cond} : size += %{ts} + %{esz}")
+            if f.is_required {
+                this.line("        size += %{ts} + %{esz}")
+            } else {
+                let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
+                this.line("        if %{cond} : size += %{ts} + %{esz}")
+            }
         } else {
             let _, is_enum = this.resolve_proto_type(f.type_name, scope)
             if is_enum {
-                this.line("        if this.%{fname}.to(i32) != 0 : size += %{ts} + %{pb}.enum_size(this.%{fname}.to(i32))")
+                if f.is_required {
+                    this.line("        size += %{ts} + %{pb}.enum_size(this.%{fname}.to(i32))")
+                } else {
+                    this.line("        if this.%{fname}.to(i32) != 0 : size += %{ts} + %{pb}.enum_size(this.%{fname}.to(i32))")
+                }
             } else {
                 let vvar = "sz_%{fname}"
                 this.line("        let %{vvar} = this.%{fname}")
@@ -897,8 +949,7 @@ class ValkCodegen {
 
         if f.is_repeated {
             if is_packable_scalar(f.type_name) {
-                let opt = f.get_option("packed")
-                if isset(opt) && opt == "false" {
+                if !this.is_field_packed(f) {
                     let wm = this.scalar_writer_method(f.type_name)
                     this.line("        each this.%{fname} as item : w.%{wm}(%{num}, item)")
                 } else {
@@ -911,8 +962,7 @@ class ValkCodegen {
             } else {
                 let _, is_enum = this.resolve_proto_type(f.type_name, scope)
                 if is_enum {
-                    let opt = f.get_option("packed")
-                    if isset(opt) && opt == "false" {
+                    if !this.is_field_packed(f) {
                         this.line("        each this.%{fname} as item : w.write_enum(%{num}, item.to(i32))")
                     } else {
                         this.line("        if this.%{fname}.length > 0 {")
@@ -953,15 +1003,23 @@ class ValkCodegen {
             return
         }
 
-        // Singular implicit-presence field (omit default value per proto3 spec)
+        // Singular implicit-presence or proto2 required field
         if is_scalar_type(f.type_name) {
             let wm = this.scalar_writer_method(f.type_name)
-            let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
-            this.line("        if %{cond} : w.%{wm}(%{num}, this.%{fname})")
+            if f.is_required {
+                this.line("        w.%{wm}(%{num}, this.%{fname})")
+            } else {
+                let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
+                this.line("        if %{cond} : w.%{wm}(%{num}, this.%{fname})")
+            }
         } else {
             let _, is_enum = this.resolve_proto_type(f.type_name, scope)
             if is_enum {
-                this.line("        if this.%{fname}.to(i32) != 0 : w.write_enum(%{num}, this.%{fname}.to(i32))")
+                if f.is_required {
+                    this.line("        w.write_enum(%{num}, this.%{fname}.to(i32))")
+                } else {
+                    this.line("        if this.%{fname}.to(i32) != 0 : w.write_enum(%{num}, this.%{fname}.to(i32))")
+                }
             } else {
                 let vvar = "sub_%{fname}"
                 this.line("        let %{vvar} = this.%{fname}")
@@ -1119,6 +1177,255 @@ class ValkCodegen {
         this.line("                }")
     }
 
+    fn emit_lifecycle_methods(m: MessageDescriptor, scope: Array[String]) {
+        let pub_p = this.pub_prefix()
+        let pb = this.pb()
+        let has_field_merge_from = isset(m.field_by_name("merge_from"))
+        let has_field_clear = isset(m.field_by_name("clear"))
+        let has_field_clone = isset(m.field_by_name("clone"))
+        let has_field_equals = isset(m.field_by_name("equals"))
+
+        // merge_from
+        if !has_field_merge_from {
+            this.line("    /// Merges fields from `other` into this message.")
+            this.line("    %{pub_p}fn merge_from(other: SELF) {")
+            if m.fields.length == 0 && !this.opts.preserve_unknown_fields {
+                this.line("        let _ = other")
+            } else {
+                each m.fields as f {
+                    let fname = escape_valk_ident(f.name)
+                    if f.is_map {
+                        let is_msg = !is_scalar_type(f.map_value_type) && !this.is_enum_resolved(f.map_value_type, scope)
+                        if is_msg {
+                            this.line("        each other.%{fname} as mv, mk : this.%{fname}.set(mk, mv.clone())")
+                        } else {
+                            this.line("        each other.%{fname} as mv, mk : this.%{fname}.set(mk, mv)")
+                        }
+                    } else if f.is_repeated {
+                        let is_msg = !is_scalar_type(f.type_name) && !this.is_enum_resolved(f.type_name, scope)
+                        if is_msg {
+                            this.line("        each other.%{fname} as item : this.%{fname}.append(item.clone())")
+                        } else {
+                            this.line("        each other.%{fname} as item : this.%{fname}.append(item)")
+                        }
+                    } else if f.is_optional || f.is_oneof {
+                        let ovar = "om_%{fname}"
+                        this.line("        let %{ovar} = other.%{fname}")
+                        this.line("        if isset(%{ovar}) {")
+                        if is_scalar_type(f.type_name) || this.is_enum_resolved(f.type_name, scope) {
+                            if f.is_oneof {
+                                let cname = escape_valk_ident("clear_%{f.oneof_name}")
+                                this.line("            this.%{cname}()")
+                            }
+                            this.line("            this.%{fname} = %{ovar}")
+                        } else {
+                            let cur = "cur_%{fname}"
+                            this.line("            let %{cur} = this.%{fname}")
+                            if f.is_oneof {
+                                let cname = escape_valk_ident("clear_%{f.oneof_name}")
+                                this.line("            this.%{cname}()")
+                            }
+                            this.line("            if isset(%{cur}) {")
+                            this.line("                %{cur}.merge_from(%{ovar})")
+                            this.line("                this.%{fname} = %{cur}")
+                            this.line("            } else {")
+                            this.line("                this.%{fname} = %{ovar}.clone()")
+                            this.line("            }")
+                        }
+                        this.line("        }")
+                    } else if is_scalar_type(f.type_name) {
+                        if f.is_required {
+                            this.line("        this.%{fname} = other.%{fname}")
+                        } else {
+                            let cond = this.non_zero_condition(f.type_name, "other.%{fname}")
+                            this.line("        if %{cond} : this.%{fname} = other.%{fname}")
+                        }
+                    } else if this.is_enum_resolved(f.type_name, scope) {
+                        if f.is_required {
+                            this.line("        this.%{fname} = other.%{fname}")
+                        } else {
+                            this.line("        if other.%{fname}.to(i32) != 0 : this.%{fname} = other.%{fname}")
+                        }
+                    } else {
+                        let ovar = "om_%{fname}"
+                        let cur = "cur_%{fname}"
+                        this.line("        let %{ovar} = other.%{fname}")
+                        this.line("        if isset(%{ovar}) {")
+                        this.line("            let %{cur} = this.%{fname}")
+                        this.line("            if isset(%{cur}) : %{cur}.merge_from(%{ovar})")
+                        this.line("            else : this.%{fname} = %{ovar}.clone()")
+                        this.line("        }")
+                    }
+                }
+                if this.opts.preserve_unknown_fields {
+                    this.line("        if other.unknown_fields.length > 0 : this.unknown_fields.write(other.unknown_fields)")
+                }
+            }
+            this.line("    }")
+            this.line()
+        }
+
+        // clear
+        if !has_field_clear {
+            this.line("    /// Resets all fields of this message to their default values.")
+            this.line("    %{pub_p}fn clear() {")
+            each m.fields as f {
+                let fname = escape_valk_ident(f.name)
+                if f.is_map || f.is_repeated {
+                    this.line("        this.%{fname}.clear()")
+                } else if f.is_optional || f.is_oneof {
+                    this.line("        this.%{fname} = null")
+                } else if is_scalar_type(f.type_name) {
+                    let def = this.scalar_default_expr(f.type_name)
+                    this.line("        this.%{fname} = %{def}")
+                } else {
+                    let resolved, is_enum = this.resolve_proto_type(f.type_name, scope)
+                    if is_enum {
+                        let def_var = this.enum_defaults.get(resolved) ! "UNKNOWN"
+                        this.line("        this.%{fname} = %{resolved}.%{def_var}")
+                    } else {
+                        this.line("        this.%{fname} = null")
+                    }
+                }
+            }
+            if this.opts.preserve_unknown_fields {
+                this.line("        this.unknown_fields.clear()")
+            }
+            this.line("    }")
+            this.line()
+        }
+
+        // clone
+        if !has_field_clone {
+            this.line("    /// Returns a deep copy of this message.")
+            this.line("    %{pub_p}fn clone() SELF {")
+            this.line("        let out = SELF {}")
+            each m.fields as f {
+                let fname = escape_valk_ident(f.name)
+                if f.is_map {
+                    let is_msg = !is_scalar_type(f.map_value_type) && !this.is_enum_resolved(f.map_value_type, scope)
+                    if is_msg {
+                        this.line("        each this.%{fname} as mv, mk : out.%{fname}.set(mk, mv.clone())")
+                    } else {
+                        this.line("        each this.%{fname} as mv, mk : out.%{fname}.set(mk, mv)")
+                    }
+                } else if f.is_repeated {
+                    let is_msg = !is_scalar_type(f.type_name) && !this.is_enum_resolved(f.type_name, scope)
+                    if is_msg {
+                        this.line("        each this.%{fname} as item : out.%{fname}.append(item.clone())")
+                    } else {
+                        this.line("        each this.%{fname} as item : out.%{fname}.append(item)")
+                    }
+                } else if f.is_optional || f.is_oneof {
+                    if is_scalar_type(f.type_name) || this.is_enum_resolved(f.type_name, scope) {
+                        this.line("        out.%{fname} = this.%{fname}")
+                    } else {
+                        let cvar = "cl_%{fname}"
+                        this.line("        let %{cvar} = this.%{fname}")
+                        this.line("        if isset(%{cvar}) : out.%{fname} = %{cvar}.clone()")
+                    }
+                } else if is_scalar_type(f.type_name) || this.is_enum_resolved(f.type_name, scope) {
+                    this.line("        out.%{fname} = this.%{fname}")
+                } else {
+                    let cvar = "cl_%{fname}"
+                    this.line("        let %{cvar} = this.%{fname}")
+                    this.line("        if isset(%{cvar}) : out.%{fname} = %{cvar}.clone()")
+                }
+            }
+            if this.opts.preserve_unknown_fields {
+                this.line("        if this.unknown_fields.length > 0 : out.unknown_fields.write(this.unknown_fields)")
+            }
+            this.line("        return out")
+            this.line("    }")
+            this.line()
+        }
+
+        // equals
+        if !has_field_equals {
+            this.line("    /// Returns true if `other` is structurally equal to this message.")
+            this.line("    %{pub_p}fn equals(other: SELF) bool {")
+            if m.fields.length == 0 && !this.opts.preserve_unknown_fields {
+                this.line("        let _ = other")
+            } else {
+                each m.fields as f {
+                    let fname = escape_valk_ident(f.name)
+                    if f.is_map {
+                        let is_msg = !is_scalar_type(f.map_value_type) && !this.is_enum_resolved(f.map_value_type, scope)
+                        this.line("        if this.%{fname}.length != other.%{fname}.length : return false")
+                        this.line("        each this.%{fname} as mv, mk {")
+                        this.line("            let omv = other.%{fname}.get(mk) ! return false")
+                        if is_msg {
+                            this.line("            if !mv.equals(omv) : return false")
+                        } else if f.map_value_type == "float" {
+                            this.line("            if %{pb}.f32_to_bits(mv) != %{pb}.f32_to_bits(omv) : return false")
+                        } else if f.map_value_type == "double" {
+                            this.line("            if %{pb}.f64_to_bits(mv) != %{pb}.f64_to_bits(omv) : return false")
+                        } else {
+                            this.line("            if mv != omv : return false")
+                        }
+                        this.line("        }")
+                    } else if f.is_repeated {
+                        let is_msg = !is_scalar_type(f.type_name) && !this.is_enum_resolved(f.type_name, scope)
+                        let ivar = "eq_i_%{fname}"
+                        this.line("        if this.%{fname}.length != other.%{fname}.length : return false")
+                        this.line("        let %{ivar}: uint = 0")
+                        this.line("        while %{ivar} < this.%{fname}.length {")
+                        this.line("            let a = this.%{fname}.get(%{ivar}) ! return false")
+                        this.line("            let b = other.%{fname}.get(%{ivar}) ! return false")
+                        if is_msg {
+                            this.line("            if !a.equals(b) : return false")
+                        } else if f.type_name == "float" {
+                            this.line("            if %{pb}.f32_to_bits(a) != %{pb}.f32_to_bits(b) : return false")
+                        } else if f.type_name == "double" {
+                            this.line("            if %{pb}.f64_to_bits(a) != %{pb}.f64_to_bits(b) : return false")
+                        } else {
+                            this.line("            if a != b : return false")
+                        }
+                        this.line("            %{ivar} += 1")
+                        this.line("        }")
+                    } else if f.is_optional || f.is_oneof || (!is_scalar_type(f.type_name) && !this.is_enum_resolved(f.type_name, scope)) {
+                        let avar = "ea_%{fname}"
+                        let bvar = "eb_%{fname}"
+                        let is_msg = !is_scalar_type(f.type_name) && !this.is_enum_resolved(f.type_name, scope)
+                        this.line("        let %{avar} = this.%{fname}")
+                        this.line("        let %{bvar} = other.%{fname}")
+                        this.line("        if isset(%{avar}) != isset(%{bvar}) : return false")
+                        this.line("        if isset(%{avar}) && isset(%{bvar}) {")
+                        if is_msg {
+                            this.line("            if !%{avar}.equals(%{bvar}) : return false")
+                        } else if f.type_name == "float" {
+                            this.line("            if %{pb}.f32_to_bits(%{avar}) != %{pb}.f32_to_bits(%{bvar}) : return false")
+                        } else if f.type_name == "double" {
+                            this.line("            if %{pb}.f64_to_bits(%{avar}) != %{pb}.f64_to_bits(%{bvar}) : return false")
+                        } else {
+                            this.line("            if %{avar} != %{bvar} : return false")
+                        }
+                        this.line("        }")
+                    } else if f.type_name == "float" {
+                        this.line("        if %{pb}.f32_to_bits(this.%{fname}) != %{pb}.f32_to_bits(other.%{fname}) : return false")
+                    } else if f.type_name == "double" {
+                        this.line("        if %{pb}.f64_to_bits(this.%{fname}) != %{pb}.f64_to_bits(other.%{fname}) : return false")
+                    } else {
+                        this.line("        if this.%{fname} != other.%{fname} : return false")
+                    }
+                }
+                if this.opts.preserve_unknown_fields {
+                    this.line("        if this.unknown_fields.length != other.unknown_fields.length : return false")
+                    this.line("        if this.unknown_fields.length > 0 && !this.unknown_fields.equals(other.unknown_fields) : return false")
+                }
+            }
+            this.line("        return true")
+            this.line("    }")
+            this.line()
+        }
+    }
+
+    fn is_enum_resolved(proto_type: String, scope: Array[String]) bool {
+        if is_scalar_type(proto_type) : return false
+        let _, is_enum = this.resolve_proto_type(proto_type, scope)
+        return is_enum
+    }
+
     fn emit_clear_oneof_siblings(m: MessageDescriptor, f: FieldDescriptor) {
         if !f.is_oneof : return
         each m.fields as other {
@@ -1143,8 +1450,8 @@ class ValkCodegen {
         this.line("        let obj = Map[json.Value]{}")
         each m.fields as f {
             let fname = escape_valk_ident(f.name)
-            let camel = snake_to_camel(f.name)
-            let key_expr = camel == f.name ? "\"%{f.name}\"" : "(opts.use_proto_names ? \"%{f.name}\" : \"%{camel}\")"
+            let jname = f.json_name
+            let key_expr = jname == f.name ? "\"%{f.name}\"" : "(opts.use_proto_names ? \"%{f.name}\" : \"%{jname}\")"
 
             if f.is_map {
                 this.line("        if this.%{fname}.length > 0 {")
@@ -1177,18 +1484,26 @@ class ValkCodegen {
                 this.line("            obj.set(%{key_expr}, %{jexpr})")
                 this.line("        }")
             } else if is_scalar_type(f.type_name) {
-                let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
                 let jexpr = this.json_value_expr(f.type_name, "this.%{fname}", scope)
-                this.line("        if opts.emit_default_values || %{cond} {")
-                this.line("            obj.set(%{key_expr}, %{jexpr})")
-                this.line("        }")
+                if f.is_required {
+                    this.line("        obj.set(%{key_expr}, %{jexpr})")
+                } else {
+                    let cond = this.non_zero_condition(f.type_name, "this.%{fname}")
+                    this.line("        if opts.emit_default_values || %{cond} {")
+                    this.line("            obj.set(%{key_expr}, %{jexpr})")
+                    this.line("        }")
+                }
             } else {
                 let _, is_enum = this.resolve_proto_type(f.type_name, scope)
                 if is_enum {
                     let jexpr = this.json_value_expr(f.type_name, "this.%{fname}", scope)
-                    this.line("        if opts.emit_default_values || this.%{fname}.to(i32) != 0 {")
-                    this.line("            obj.set(%{key_expr}, %{jexpr})")
-                    this.line("        }")
+                    if f.is_required {
+                        this.line("        obj.set(%{key_expr}, %{jexpr})")
+                    } else {
+                        this.line("        if opts.emit_default_values || this.%{fname}.to(i32) != 0 {")
+                        this.line("            obj.set(%{key_expr}, %{jexpr})")
+                        this.line("        }")
+                    }
                 } else {
                     let vvar = "jv_%{fname}"
                     this.line("        let %{vvar} = this.%{fname}")
@@ -1220,7 +1535,16 @@ class ValkCodegen {
             this.line("        let seen_oneofs = Map[String]{}")
         }
         this.line("        each obj as jv, k {")
-        this.line("            if jv.is_null : continue")
+        let has_value_fields = false
+        each m.fields as f {
+            if !f.is_repeated && !f.is_map && !is_scalar_type(f.type_name) {
+                let tn, _ = this.resolve_proto_type(f.type_name, scope)
+                if tn == "%{pb}.Value" || tn == "%{pb}.NullValue" : has_value_fields = true
+            }
+        }
+        if !has_value_fields {
+            this.line("            if jv.is_null : continue")
+        }
         if m.fields.length == 0 {
             this.line("            if !opts.ignore_unknown_fields : throw .invalid_value(\"Unknown JSON field '\" + k + \"' for %{valk_name}\", 0)")
         } else {
@@ -1228,8 +1552,20 @@ class ValkCodegen {
             each m.fields as f {
                 let fname = escape_valk_ident(f.name)
                 let camel = snake_to_camel(f.name)
-                let pat = camel == f.name ? "\"%{f.name}\"" : "\"%{f.name}\", \"%{camel}\""
+                let jname = f.json_name
+                let pats = Array[String]{ "\"%{f.name}\"" }
+                if camel != f.name : pats.append("\"%{camel}\"")
+                if jname != f.name && jname != camel : pats.append("\"%{jname}\"")
+                let pat = pats.join(", ")
+                let is_wkt_null_accepting = false
+                if !f.is_repeated && !f.is_map && !is_scalar_type(f.type_name) {
+                    let tn, _ = this.resolve_proto_type(f.type_name, scope)
+                    if tn == "%{pb}.Value" || tn == "%{pb}.NullValue" : is_wkt_null_accepting = true
+                }
                 this.line("                %{pat} => {")
+                if has_value_fields && !is_wkt_null_accepting {
+                    this.line("                    if jv.is_null : continue")
+                }
                 if f.is_oneof {
                     let oname = escape_valk_ident("clear_%{f.oneof_name}")
                     this.line("                    let prev_o = seen_oneofs.get(\"%{f.oneof_name}\") ! \"\"")
@@ -1313,6 +1649,7 @@ class ValkCodegen {
             default => {
                 let tname, is_enum = this.resolve_proto_type(proto_type, scope)
                 if is_enum {
+                    if tname == "%{pb}.NullValue" : return "%{pb}.NullValue_to_json_value(%{expr}, opts)"
                     return "(opts.enums_as_ints ? %{expr}.to(int) : %{tname}_to_json_name(%{expr}))"
                 }
                 return "%{expr}.to_json_value(opts)"

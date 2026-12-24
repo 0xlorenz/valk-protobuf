@@ -13,6 +13,7 @@ use valk.fs
     files_by_path: Map[FileDescriptor] (.{})
     messages_by_full: Map[MessageDescriptor] (.{})
     enums_by_full: Map[EnumDescriptor] (.{})
+    services_by_full: Map[ServiceDescriptor] (.{})
     file_by_full: Map[FileDescriptor] (.{})
     loading: Map[bool] (.{})
 
@@ -28,9 +29,10 @@ use valk.fs
         return this.files_by_path.get(path) ! return null
     }
 
-    /// Registers a parsed `FileDescriptor` under `path` and indexes all of its messages and enums.
+    /// Registers a parsed `FileDescriptor` under `path` and indexes all of its messages, enums, and services.
     + fn add_file(path: String, file: FileDescriptor) {
         if this.files_by_path.has(path) : return
+        if file.name.bytes == 0 : file.name = path
         this.files.append(file)
         this.file_paths.append(path)
         this.files_by_path.set(path, file)
@@ -106,6 +108,12 @@ use valk.fs
     + fn find_enum(full_name: String) ?EnumDescriptor {
         let norm = strip_leading_dot(full_name)
         return this.enums_by_full.get(norm) ! return null
+    }
+
+    /// Looks up a service by fully-qualified protobuf name (with or without leading `.`).
+    + fn find_service(full_name: String) ?ServiceDescriptor {
+        let norm = strip_leading_dot(full_name)
+        return this.services_by_full.get(norm) ! return null
     }
 
     /// Returns the `FileDescriptor` that defines the fully-qualified type `full_name`, or `null`.
@@ -219,6 +227,21 @@ use valk.fs
         return null
     }
 
+    /// Encodes all files registered in this registry into a binary `google.protobuf.FileDescriptorSet`.
+    + fn to_descriptor_set_bytes() String {
+        return encode_file_descriptor_set(this)
+    }
+
+    /// Decodes a binary `google.protobuf.FileDescriptorSet` into a new `SchemaRegistry`.
+    + static fn from_descriptor_set_bytes(data: local &[u8], include_well_known: bool (true)) SchemaRegistry !Error {
+        return decode_file_descriptor_set(data, include_well_known) !>
+    }
+
+    /// Decodes a binary `google.protobuf.FileDescriptorSet` and registers all files in this registry.
+    + fn add_descriptor_set_bytes(data: local &[u8]) !Error {
+        add_file_descriptor_set(this, data) !>
+    }
+
     /// Validates all registered files and verifies that every referenced field and map value type
     /// resolves to a known scalar, enum, or message type.
     + fn validate_all() !Error {
@@ -227,6 +250,16 @@ use valk.fs
             let scope = Array[String]{}
             each file.messages as m {
                 this.validate_message_refs(file, m, scope) !>
+            }
+            each file.services as svc {
+                each svc.methods as rpc {
+                    if !isset(this.resolve_message(rpc.input_type, file, scope)) {
+                        throw .unknown_type("Unresolved RPC input type '%{rpc.input_type}' on '%{svc.name}.%{rpc.name}'", 0)
+                    }
+                    if !isset(this.resolve_message(rpc.output_type, file, scope)) {
+                        throw .unknown_type("Unresolved RPC output type '%{rpc.output_type}' on '%{svc.name}.%{rpc.name}'", 0)
+                    }
+                }
             }
         }
     }
@@ -280,6 +313,11 @@ use valk.fs
         }
         each file.messages as m {
             this.index_message(file, m, pkg)
+        }
+        each file.services as svc {
+            let full = pkg.bytes > 0 ? "%{pkg}.%{svc.name}" : svc.name
+            this.services_by_full.set(full, svc)
+            this.file_by_full.set(full, file)
         }
     }
 

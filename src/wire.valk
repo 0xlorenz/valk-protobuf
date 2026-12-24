@@ -239,6 +239,15 @@ use valk.mem
 
 /// Encodes `msg` and writes all wire bytes to `out`, returning the number of bytes written.
 + fn encode_into(msg: ProtoMessage, out: io.Writer) uint !io.IoError {
+    match out {
+        ByteBuffer as buf => {
+            let start = buf.length
+            let w = Writer.to_buffer(buf)
+            msg.encode_proto(w)
+            return buf.length - start
+        }
+        default => {}
+    }
     let w = Writer.new(128)
     msg.encode_proto(w)
     if w.length > 0 : io.write_all(out, w.buffer) !>
@@ -248,10 +257,71 @@ use valk.mem
 /// Writes `msg` with a varint length prefix (protobuf delimited framing) to `out` and returns
 /// the total bytes written (length varint + payload).
 + fn write_delimited_into(msg: ProtoMessage, out: io.Writer) uint !io.IoError {
+    match out {
+        ByteBuffer as buf => {
+            let start = buf.length
+            let w = Writer.to_buffer(buf)
+            w.write_delimited(msg)
+            return buf.length - start
+        }
+        default => {}
+    }
     let w = Writer.new(128)
     w.write_delimited(msg)
     io.write_all(out, w.buffer) !>
     return w.length
+}
+
+/// Reads a single varint-length-prefixed protobuf message frame from `input` into `out`
+/// (clearing `out` first). Returns `false` on clean EOF before the first byte of the length
+/// prefix, or `true` when a frame was read into `out`.
++ fn read_delimited_into(input: io.Reader, out: ByteBuffer, max_message_bytes: uint (DEFAULT_MAX_MESSAGE_BYTES)) bool !Error {
+    out.clear()
+    let single = [u8]{ 0 }
+    let result: u64 = 0
+    let shift: u64 = 0
+    let count: uint = 0
+    while count < 10 {
+        let n = input.read(single) ! {
+            if E == .closed {
+                if count == 0 : return false
+                throw .truncated("Unexpected end of stream while reading delimited length varint", count)
+            }
+            throw .invalid_value("I/O error while reading delimited length varint", count)
+        }
+        if n == 0 {
+            if count == 0 : return false
+            throw .truncated("Unexpected end of stream while reading delimited length varint", count)
+        }
+        let b = single[0]
+        if count == 9 && b > 1 {
+            throw .varint_overflow("Delimited message length varint overflows 64 bits", 0)
+        }
+        result = result | ((b & 0x7f).to(u64) << shift)
+        count += 1
+        if (b & 0x80) == 0 : break
+        if count == 10 {
+            throw .varint_overflow("Delimited message length varint exceeds 10 bytes", 0)
+        }
+        shift += 7
+    }
+
+    if max_message_bytes > 0 && result > max_message_bytes.to(u64) {
+        throw .length_overflow("Delimited message length %{result} exceeds limit of %{max_message_bytes} bytes", count)
+    }
+    let msg_len = result.to(uint)
+    if msg_len == 0 : return true
+
+    out.reserve(msg_len)
+    let spare = out.view_spare(msg_len)
+    io.read_exact(input, spare) ! {
+        if E == .closed {
+            throw .truncated("Unexpected end of stream while reading delimited message body", count)
+        }
+        throw .invalid_value("I/O error while reading delimited message body", count)
+    }
+    out.skip(msg_len)
+    return true
 }
 
 /// Reads a single varint-length-prefixed protobuf message frame from `input`.
@@ -307,4 +377,65 @@ use valk.mem
     }
     buf.skip(msg_len)
     return buf.into_string()
+}
+
+/// A parsed unknown wire field entry preserved during decoding.
++ class UnknownField {
+    /// Field tag number.
+    + field_number: u32
+    /// Wire type of the unknown field.
+    + wire_type: WireType
+    /// Decoded value when `wire_type == WireType.varint`.
+    + varint_value: u64 (0)
+    /// Decoded value when `wire_type == WireType.fixed32`.
+    + fixed32_value: u32 (0)
+    /// Decoded value when `wire_type == WireType.fixed64`.
+    + fixed64_value: u64 (0)
+    /// Decoded payload bytes when `wire_type == WireType.len`.
+    + bytes_value: String ("")
+}
+
+/// Parses raw preserved unknown-field wire bytes into structured `UnknownField` entries.
++ fn parse_unknown_fields(data: local &[u8]) Array[UnknownField] !Error {
+    let out = Array[UnknownField]{}
+    if data.length == 0 : return out
+    let r = Reader.from_bytes(data)
+    while true {
+        let tag = (r.next_tag() !>) ?? break
+        let fnum, wt = tag
+        match wt {
+            WireType.varint => {
+                let v = r.read_varint() !>
+                out.append(UnknownField { field_number: fnum, wire_type: wt, varint_value: v })
+            }
+            WireType.fixed32 => {
+                let v = r.read_fixed32() !>
+                out.append(UnknownField { field_number: fnum, wire_type: wt, fixed32_value: v })
+            }
+            WireType.fixed64 => {
+                let v = r.read_fixed64() !>
+                out.append(UnknownField { field_number: fnum, wire_type: wt, fixed64_value: v })
+            }
+            WireType.len => {
+                let v = r.read_bytes() !>
+                out.append(UnknownField { field_number: fnum, wire_type: wt, bytes_value: v })
+            }
+        }
+    }
+    return out
+}
+
+/// Encodes structured `UnknownField` entries into `w`.
++ fn write_unknown_fields(w: Writer, fields: Array[UnknownField]) {
+    each fields as f {
+        match f.wire_type {
+            WireType.varint => {
+                w.write_tag(f.field_number, WireType.varint)
+                w.write_varint(f.varint_value)
+            }
+            WireType.fixed32 => w.write_fixed32(f.field_number, f.fixed32_value)
+            WireType.fixed64 => w.write_fixed64(f.field_number, f.fixed64_value)
+            WireType.len => w.write_bytes(f.field_number, f.bytes_value)
+        }
+    }
 }

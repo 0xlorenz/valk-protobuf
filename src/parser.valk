@@ -1,4 +1,4 @@
-/// Parses a `.proto` (proto3) schema source string into a `FileDescriptor` AST.
+/// Parses a `.proto` (proto2 or proto3) schema source string into a `FileDescriptor` AST.
 + fn parse_proto(source: String) FileDescriptor !Error {
     let parser = ProtoParser.from_source(source) !>
     return parser.parse_file() !>
@@ -837,6 +837,7 @@ class ProtoParser {
                 if t1.kind == TokenKind.dot || (t1.kind == TokenKind.ident && this.peek(2).kind != TokenKind.equals) {
                     if t.text == "repeated" : label = FieldLabel.repeated
                     else if t.text == "optional" : label = FieldLabel.optional
+                    else if t.text == "required" : label = FieldLabel.required
                     this.next()
                 }
             }
@@ -860,7 +861,7 @@ class ProtoParser {
         return ext
     }
 
-    fn parse_extensions_range() !Error {
+    fn parse_extensions_range(ranges: Array[ReservedRange]) !Error {
         this.expect_keyword("extensions") !>
         while true {
             let start_tok = this.cur()
@@ -885,6 +886,7 @@ class ProtoParser {
             if end < start {
                 throw .syntax_error("Extensions range end %{end} is less than start %{start}", start_tok.offset, start_tok.line, start_tok.column)
             }
+            ranges.append(ReservedRange { start: start, end: end })
             if this.cur().kind == TokenKind.comma {
                 this.next()
             } else {
@@ -946,12 +948,12 @@ class ProtoParser {
                     continue
                 }
                 if t.text == "extensions" && t1.kind == TokenKind.int_lit {
-                    this.parse_extensions_range() !>
+                    this.parse_extensions_range(msg.extension_ranges) !>
                     continue
                 }
             }
 
-            // Regular field: [repeated | optional] <type> <name> = <number> [options];
+            // Regular field: [repeated | optional | required] <type> <name> = <number> [options];
             let fdoc = t.doc
             let label = FieldLabel.none
             if t.kind == TokenKind.ident && (t.text == "repeated" || t.text == "optional" || t.text == "required") {
@@ -959,6 +961,7 @@ class ProtoParser {
                 if t1.kind == TokenKind.dot || (t1.kind == TokenKind.ident && this.peek(2).kind != TokenKind.equals) {
                     if t.text == "repeated" : label = FieldLabel.repeated
                     else if t.text == "optional" : label = FieldLabel.optional
+                    else if t.text == "required" : label = FieldLabel.required
                     this.next()
                 }
             }

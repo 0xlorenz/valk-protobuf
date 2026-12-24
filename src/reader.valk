@@ -75,6 +75,13 @@ class ElementCounter {
         }
     }
 
+    /// Rebinds this reader to any byte slice (including stack-local slices) and resets offset,
+    /// depth, and element count while preserving configured limits and `validate_utf8`.
+    + fn reset_bytes(data: local &[u8]) {
+        let owned = data.to_string()
+        this.reset(owned)
+    }
+
     /// Returns true when all bytes in the current reader slice have been consumed.
     + get is_eof: bool {
         return this.pos >= this.source.length
