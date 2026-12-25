@@ -16,7 +16,7 @@ vman install github.com/0xlorenz/valk-protobuf
 
 Parse a `.proto` schema, encode/decode dynamically, and serialize canonical ProtoJSON:
 
-```rust
+```v
 use protobuf
 
 let reg = protobuf.SchemaRegistry.new()
@@ -79,7 +79,7 @@ make cli
 <details>
 <summary><strong>Low-level wire codec & codegen CLI options</strong></summary>
 
-```rust
+```v
 use protobuf
 
 let w = protobuf.Writer.new()
