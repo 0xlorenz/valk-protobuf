@@ -2,7 +2,7 @@
 
 Pure-[Valk](https://valk-lang.dev) Protocol Buffers (proto2 & proto3) — wire codec, `.proto` parser, Well-Known Types, ProtoJSON, TextFormat, and `valk-protoc` code generator with zero external dependencies.
 
-**[Example](example/) · [API Reference](docs/api.md) · [Full API](docs/api-full.md)**
+**[API Reference](docs/api.md) · [Full API](docs/api-full.md)**
 
 ## Install
 
